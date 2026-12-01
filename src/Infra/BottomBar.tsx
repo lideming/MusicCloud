@@ -105,16 +105,22 @@ export class BottomBar extends View {
         <div class="control-split-h">
           {this.progressBar}
           <div class="bottom-controls">
-            {this.trackInfo}
-            {this.btnOrder}
-            {this.btnPrev}
-            {this.btnPlay}
-            {this.btnNext}
-            {this.btnGroup}
-            {this.btnVolume}
-            {this.btnDevices}
-            {this.lyrics}
-            {this.btnFullscreen}
+            <div class="bottom-controls-left">{this.trackInfo}</div>
+            <div class="bottom-controls-center">
+              {this.btnOrder}
+              {this.btnPrev}
+              {this.btnPlay}
+              {this.btnNext}
+            </div>
+            <div class="bottom-controls-right">
+              {this.lyrics}
+              <div class="bottom-controls-tools">
+                {this.btnGroup}
+                {this.btnVolume}
+                {this.btnDevices}
+                {this.btnFullscreen}
+              </div>
+            </div>
           </div>
         </div>
       </div>

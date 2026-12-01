@@ -80,6 +80,7 @@ export class CrossDeviceDialog extends Dialog {
     super();
     this.width = "460px";
     this.toggleClass("cross-device-dialog", true);
+    this._btnSaveName.toggleClass("btn-primary", true);
 
     this.addContent(
       <div class="cd-section cd-current-device">
@@ -404,6 +405,7 @@ class RemoteDeviceCard extends View {
 
   postCreateDom() {
     super.postCreateDom();
+    this._btnPull.toggleClass("btn-primary", true);
 
     this._refBtnPrev.value!.addEventListener("click", () => {
       if (!this.hasRemoteTrack) return;

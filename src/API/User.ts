@@ -508,6 +508,7 @@ class LoginDialog extends Dialog {
     });
     dig.autoFocus = this.inputUser.input;
     this.btn.toggleClass("bigbtn", true);
+    this.btn.toggleClass("btn-primary", true);
     this.btn.dom.addEventListener("click", () => this.btnClicked());
 
     var toggle = (btn: TextBtn) => {
@@ -681,6 +682,7 @@ class MeDialog extends Dialog {
       this.addContent(new View({ tag: "p", textContent: I`You are admin.` }));
     this.addContent(this.btnLoginSettings);
     this.addContent(this.btnSwitch);
+    this.btnLogout.toggleClass("btn-danger", true);
     this.addContent(this.btnLogout);
     this.btnLoginSettings.onActive.add((ev) => {
       new LoginSettingsDialog().show(ev);
@@ -729,6 +731,7 @@ class LoginSettingsDialog extends Dialog {
       this.status,
       this.btnChangePassword,
     ].forEach((x) => this.addContent(x));
+    this.btnChangePassword.toggleClass("btn-primary", true);
     this.btnChangePassword.onActive.add(() => {
       if (!this.inputPasswd.value) {
         this.status.text = I`Please input the new password!`;

@@ -141,6 +141,7 @@ class SearchBar extends View {
   }
   postCreateDom() {
     super.postCreateDom();
+    this.btn.toggleClass("btn-primary", true);
     this.input.dom.addEventListener("keydown", (ev) => {
       if (ev.code === "Enter") {
         ev.preventDefault();
