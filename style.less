@@ -1040,6 +1040,9 @@ a {
       pointer-events: none;
     }
   }
+  .lt-btn.in-room {
+    background: var(--color-primary-verylight-depends);
+  }
   .track-info {
     cursor: pointer;
     flex: 1;
@@ -1796,6 +1799,196 @@ a {
   .cd-current-device,
   .cd-card,
   .cd-empty {
+    border-radius: 12px;
+  }
+}
+.listen-together-dialog {
+  max-width: 95vw;
+  .lt-lobby,
+  .lt-room {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .lt-card {
+    background: var(--color-bg-f8);
+    border: 1px solid var(--color-bg-dd);
+    border-radius: 8px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .lt-section-label {
+    font-size: 12px;
+    color: var(--color-text-gray);
+  }
+  .lt-hint {
+    font-size: 13px;
+    color: var(--color-text-gray);
+    line-height: 1.4;
+  }
+  .lt-join-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lt-join-input {
+    flex: 1;
+    min-width: 0;
+  }
+  .lt-error {
+    font-size: 12px;
+    color: #d93025;
+  }
+  .lt-room-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .lt-room-code {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    font-family: monospace;
+  }
+  .lt-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lt-control-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--color-bg-dd);
+  }
+  .lt-control-label,
+  .lt-control-mode-text {
+    font-size: 13px;
+    color: var(--color-text-gray);
+  }
+  .lt-track-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .lt-track-name {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lt-private-notice {
+    font-size: 13px;
+    color: #d93025;
+  }
+  .lt-member-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 28vh;
+    overflow-y: auto;
+  }
+  .lt-member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  .lt-member-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    flex-wrap: wrap;
+  }
+  .lt-member-name {
+    font-size: 14px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lt-member-user {
+    font-size: 12px;
+    color: var(--color-text-gray);
+  }
+  .lt-member-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .lt-pill {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 10px;
+    background: var(--color-bg-ee);
+    color: var(--color-text-gray);
+    flex-shrink: 0;
+  }
+  .lt-pill-host {
+    background: var(--color-primary-verylight-depends);
+    color: var(--color-primary);
+    font-weight: 600;
+  }
+  .lt-pill-delay {
+    font-family: monospace;
+  }
+  .lt-calib-status {
+    font-size: 13px;
+    color: var(--color-text);
+    &.is-error {
+      color: #d93025;
+    }
+  }
+  .lt-calib-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .lt-trim-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 4px;
+  }
+  .lt-trim-label {
+    font-size: 12px;
+    color: var(--color-text-gray);
+    flex-shrink: 0;
+  }
+  .lt-trim-slider {
+    flex: 1;
+    accent-color: var(--color-primary);
+    cursor: pointer;
+  }
+  .lt-trim-value {
+    font-size: 12px;
+    font-family: monospace;
+    color: var(--color-text-gray);
+    min-width: 4.5em;
+    text-align: right;
+  }
+}
+.dark .listen-together-dialog {
+  .lt-error,
+  .lt-private-notice,
+  .lt-calib-status.is-error {
+    color: #ff6b60;
+  }
+}
+.rounded .listen-together-dialog {
+  .lt-card {
     border-radius: 12px;
   }
 }

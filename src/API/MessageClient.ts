@@ -211,6 +211,39 @@ export const msgcli = new (class MessageClient {
     return ans;
   }
 
+  async syncClock(samples = 5): Promise<number> {
+    if (!this.connected) return this.serverTimeOffsetMs;
+    const count = Math.max(1, Math.floor(samples));
+    const measurements: Array<{ rtt: number; offset: number }> = [];
+    for (let i = 0; i < count; i++) {
+      if (!this.connected) break;
+      const t0 = Date.now();
+      const ans = await this.sendQueryAsync({ cmd: "ping" });
+      const t1 = Date.now();
+      if (
+        ans.resp === "ok" &&
+        typeof ans.serverTime === "number" &&
+        Number.isFinite(ans.serverTime)
+      ) {
+        const rtt = Math.max(0, t1 - t0);
+        const offset = ans.serverTime - (t0 + t1) / 2;
+        measurements.push({ rtt, offset });
+      }
+    }
+    if (measurements.length > 0) {
+      measurements.sort((a, b) => a.rtt - b.rtt);
+      const best = measurements.slice(0, Math.min(3, measurements.length));
+      best.sort((a, b) => a.offset - b.offset);
+      const mid = Math.floor(best.length / 2);
+      const medianOffset =
+        best.length % 2 === 1
+          ? best[mid].offset
+          : (best[mid - 1].offset + best[mid].offset) / 2;
+      this.serverTimeOffsetMs = medianOffset;
+    }
+    return this.serverTimeOffsetMs;
+  }
+
   async setClientName(name: string) {
     this.clientName = name;
     if (this.connected && this.loginState === "done") {
@@ -422,6 +455,96 @@ export interface PlayingStateTrackInfo {
   length: number;
 }
 
+export type LtControlMode = "host" | "all";
+
+export interface LtMemberInfo {
+  clientId: string;
+  userId: number;
+  username: string;
+  clientName: string;
+  isHost: boolean;
+  acousticOffsetMs: number | null;
+  syncDelayMs: number;
+}
+
+export interface LtPlaybackState {
+  revision: number;
+  listid: number;
+  position: number;
+  trackid: number;
+  profile: string;
+  trackName: string;
+  trackArtist: string;
+  thumburl: string;
+  length: number;
+  paused: boolean;
+  positionSec: number;
+  playbackRate: number;
+  anchorServerTime: number;
+  updatedByClientId: string;
+}
+
+export interface LtRoomSnapshot {
+  roomId: string;
+  hostClientId: string;
+  controlMode: LtControlMode;
+  members: LtMemberInfo[];
+  state: LtPlaybackState | null;
+  calibratedAt: number | null;
+}
+
+export interface LtCalibrateSlot {
+  clientId: string;
+  clientName: string;
+  slotIndex: number;
+  emitServerTime: number;
+}
+
+export interface LtCalibrateSchedule {
+  roomId: string;
+  calibrationId: string;
+  listenerClientId: string;
+  listenerClientName: string;
+  startServerTime: number;
+  slotSpacingMs: number;
+  slots: LtCalibrateSlot[];
+  serverTime: number;
+}
+
+export interface LtRoomUpdatedEvent {
+  room: LtRoomSnapshot;
+  serverTime: number;
+}
+
+export interface LtStateUpdatedEvent {
+  roomId: string;
+  state: LtPlaybackState | null;
+  serverTime: number;
+}
+
+export interface LtCalibrateResultEvent {
+  roomId: string;
+  calibrationId?: string;
+  reset: boolean;
+  verifyChimeServerTime?: number;
+  room: LtRoomSnapshot;
+  serverTime: number;
+}
+
+export interface LtInitialStatePayload {
+  nowPlaying: PlayingStateNowPlaying | null;
+  trackInfo?: PlayingStateTrackInfo | null;
+  paused?: boolean;
+  positionSec?: number;
+  playbackRate?: number;
+}
+
+export interface LtCalibrateOffsetInput {
+  clientId: string;
+  offsetMs: number;
+  confidence: number;
+}
+
 export interface QueryAnswer {
   resp: string;
   queryId: number;
@@ -433,6 +556,10 @@ export interface QueryAnswer {
   serverTime?: number;
   clients?: ClientInfo[];
   commandId?: string;
+  room?: LtRoomSnapshot | null;
+  revision?: number;
+  schedule?: LtCalibrateSchedule;
+  verifyChimeServerTime?: number;
 }
 
 export type Query =
@@ -464,4 +591,47 @@ export type Query =
       commandId: string;
       ok: boolean;
       error?: string;
+    }
+  | {
+      cmd: "lt.create";
+      controlMode?: LtControlMode;
+      initialState?: LtInitialStatePayload;
+    }
+  | {
+      cmd: "lt.join";
+      roomId: string;
+    }
+  | {
+      cmd: "lt.leave";
+    }
+  | {
+      cmd: "lt.get";
+    }
+  | {
+      cmd: "lt.updateState";
+      nowPlaying: PlayingStateNowPlaying | null;
+      trackInfo?: PlayingStateTrackInfo | null;
+      paused?: boolean;
+      positionSec?: number;
+      playbackRate?: number;
+    }
+  | {
+      cmd: "lt.setControlMode";
+      controlMode: LtControlMode;
+    }
+  | {
+      cmd: "lt.transferHost";
+      targetClientId: string;
+    }
+  | {
+      cmd: "lt.calibrateStart";
+      leadInMs?: number;
+      slotSpacingMs?: number;
+    }
+  | {
+      cmd: "lt.calibrateApply";
+      calibrationId?: string;
+      reset?: boolean;
+      offsets?: LtCalibrateOffsetInput[];
+      verifyChimeDelayMs?: number;
     };

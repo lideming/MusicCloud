@@ -29,6 +29,7 @@ import order_repeat from "../../resources/order_repeat.svg";
 import order_repeat_1 from "../../resources/order_repeat_1.svg";
 import volume from "../../resources/volume.svg";
 import devices from "../../resources/devices.svg";
+import icon_listen_together from "../../resources/listen_together.svg";
 import expand from "../../resources/expand.svg";
 import icon_switch from "../../resources/switch.svg";
 import type { Track } from "../Track/Track";
@@ -41,6 +42,7 @@ import { desktopApi } from "./desktopApi";
 import { isIOS } from "./utils";
 import { user } from "../API/User";
 import { crossDevice } from "../Player/CrossDevice";
+import { listenTogether } from "../Player/ListenTogether";
 
 const loopModeToIcon: Record<PlayingLoopMode, string> = {
   "list-seq": order_seq,
@@ -72,6 +74,7 @@ export class BottomBar extends View {
   });
   btnVolume = new VolumeButton();
   btnDevices = new DevicesButton();
+  btnListenTogether = new ListenTogetherButton();
   btnGroup = new ControlButton({
     icon: icon_switch,
     title: () => I`Next in group`,
@@ -118,6 +121,7 @@ export class BottomBar extends View {
                 {this.btnGroup}
                 {this.btnVolume}
                 {this.btnDevices}
+                {this.btnListenTogether}
                 {this.btnFullscreen}
               </div>
             </div>
@@ -208,6 +212,21 @@ export class BottomBar extends View {
       e.preventDefault();
       crossDevice.openUI(e as MouseEvent);
     });
+    const updateListenTogetherBtn = () => {
+      this.btnListenTogether.hidden = user.state !== "logged";
+      this.btnListenTogether.setRoomState(
+        listenTogether.inRoom,
+        listenTogether.room?.members.length ?? 0,
+      );
+      this.btnListenTogether.updateDom();
+    };
+    user.onSwitchedUser.add(updateListenTogetherBtn);
+    listenTogether.onRoomChanged.add(updateListenTogetherBtn);
+    updateListenTogetherBtn();
+    this.btnListenTogether.onActive.add((e) => {
+      e.preventDefault();
+      listenTogether.openUI(e as MouseEvent);
+    });
     this.btnGroup.onActive.add((e) => {
       e.preventDefault();
       const current = playerCore.track!;
@@ -268,6 +287,35 @@ class DevicesButton extends View {
     if (this.refBadge.value) {
       this.refBadge.value.hidden = count <= 0;
       this.refBadge.value.textContent = count > 9 ? "9+" : String(count);
+    }
+  }
+  override updateDom() {
+    super.updateDom();
+    this.dom.title = this.title?.() ?? "";
+  }
+}
+
+class ListenTogetherButton extends View {
+  title: () => string = () => I`Listen Together`;
+  refBadge = new Ref<HTMLElement>();
+  constructor() {
+    super();
+    this.hidden = true;
+  }
+  createDom() {
+    return (
+      <div class="control-btn devices-btn lt-btn clickable">
+        <span class="devices-icon" innerHTML={icon_listen_together}></span>
+        <span ref={this.refBadge} class="devices-badge" hidden></span>
+      </div>
+    );
+  }
+  setRoomState(inRoom: boolean, memberCount: number) {
+    this.toggleClass("in-room", inRoom);
+    if (this.refBadge.value) {
+      this.refBadge.value.hidden = !inRoom;
+      this.refBadge.value.textContent =
+        memberCount > 9 ? "9+" : memberCount > 0 ? String(memberCount) : "";
     }
   }
   override updateDom() {

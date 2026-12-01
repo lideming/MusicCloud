@@ -40,6 +40,10 @@ import { settingsUI } from "./Settings/SettingsUI";
 import { msgcli } from "./API/MessageClient";
 import { nowPlaying } from "./Track/NowPlaying";
 import { listenTogether } from "./Player/ListenTogether";
+import {
+  ListenTogetherDialog,
+  initListenTogetherUI,
+} from "./Player/ListenTogetherDialog";
 import { crossDevice } from "./Player/CrossDevice";
 import { CrossDeviceDialog, initCrossDeviceUI } from "./Player/CrossDeviceDialog";
 import { search } from "./Track/Search";
@@ -75,6 +79,7 @@ function init() {
   notes.init();
   nowPlaying.init();
   listenTogether.init();
+  initListenTogetherUI();
   crossDevice.init();
   initCrossDeviceUI();
   comments.init();
@@ -130,6 +135,8 @@ export {
   crossDevice,
   CrossDeviceDialog,
   discussion,
+  listenTogether,
+  ListenTogetherDialog,
   listIndex,
   Lyrics,
   LyricsView,
