@@ -28,6 +28,7 @@ import order_random from "../../resources/order_random.svg";
 import order_repeat from "../../resources/order_repeat.svg";
 import order_repeat_1 from "../../resources/order_repeat_1.svg";
 import volume from "../../resources/volume.svg";
+import devices from "../../resources/devices.svg";
 import expand from "../../resources/expand.svg";
 import icon_switch from "../../resources/switch.svg";
 import type { Track } from "../Track/Track";
@@ -38,6 +39,8 @@ import { I, i18n } from "../I18n/I18n";
 import { trackContextMenu } from "../Track/TrackContextMenu";
 import { desktopApi } from "./desktopApi";
 import { isIOS } from "./utils";
+import { user } from "../API/User";
+import { crossDevice } from "../Player/CrossDevice";
 
 const loopModeToIcon: Record<PlayingLoopMode, string> = {
   "list-seq": order_seq,
@@ -68,6 +71,7 @@ export class BottomBar extends View {
     title: () => i18n.get("loopmode_" + this.loopMode),
   });
   btnVolume = new VolumeButton();
+  btnDevices = new DevicesButton();
   btnGroup = new ControlButton({
     icon: icon_switch,
     title: () => I`Next in group`,
@@ -108,6 +112,7 @@ export class BottomBar extends View {
             {this.btnNext}
             {this.btnGroup}
             {this.btnVolume}
+            {this.btnDevices}
             {this.lyrics}
             {this.btnFullscreen}
           </div>
@@ -185,6 +190,18 @@ export class BottomBar extends View {
       ui.sidebar.toggleHide(true);
       document.documentElement.requestFullscreen();
     });
+    const updateDevicesBtn = () => {
+      this.btnDevices.hidden = user.state !== "logged";
+      this.btnDevices.setOnlineCount(crossDevice.otherClients.length);
+      this.btnDevices.updateDom();
+    };
+    user.onSwitchedUser.add(updateDevicesBtn);
+    crossDevice.onClientsChanged.add(updateDevicesBtn);
+    updateDevicesBtn();
+    this.btnDevices.onActive.add((e) => {
+      e.preventDefault();
+      crossDevice.openUI(e as MouseEvent);
+    });
     this.btnGroup.onActive.add((e) => {
       e.preventDefault();
       const current = playerCore.track!;
@@ -218,6 +235,34 @@ class ControlButton extends View {
   }
   set disabled(val: boolean) {
     this.toggleClass("disabled", val);
+  }
+  override updateDom() {
+    super.updateDom();
+    this.dom.title = this.title?.() ?? "";
+  }
+}
+
+class DevicesButton extends View {
+  title: () => string = () => I`Devices`;
+  refBadge = new Ref<HTMLElement>();
+  constructor() {
+    super();
+    this.hidden = true;
+  }
+  createDom() {
+    return (
+      <div class="control-btn devices-btn clickable">
+        <span class="devices-icon" innerHTML={devices}></span>
+        <span ref={this.refBadge} class="devices-badge" hidden></span>
+      </div>
+    );
+  }
+  setOnlineCount(count: number) {
+    this.toggleClass("has-devices", count > 0);
+    if (this.refBadge.value) {
+      this.refBadge.value.hidden = count <= 0;
+      this.refBadge.value.textContent = count > 9 ? "9+" : String(count);
+    }
   }
   override updateDom() {
     super.updateDom();

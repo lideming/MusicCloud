@@ -23,6 +23,22 @@ declare global {
   }
 }
 
+export type PlayResult =
+  | { ok: true }
+  | {
+      ok: false;
+      error: "autoplay_blocked" | "cancelled" | "no_track" | string;
+    };
+
+function isAutoplayBlockedError(error: any): boolean {
+  return (
+    error?.name === "NotAllowedError" ||
+    (typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      error.name === "NotAllowedError")
+  );
+}
+
 export const playerCore = new (class PlayerCore {
   audio: HTMLAudioElement | HTMLVideoElement;
   track: Track | null = null;
@@ -74,8 +90,15 @@ export const playerCore = new (class PlayerCore {
     return this.audio?.currentTime;
   }
   set currentTime(val) {
-    this.audio.currentTime = val;
+    this.clearPendingSeek();
+    this._settingCurrentTime = true;
+    try {
+      this.audio.currentTime = val;
+    } finally {
+      this._settingCurrentTime = false;
+    }
     this.onProgressChanged.invoke();
+    this.emitSeeked();
   }
   get duration() {
     if (
@@ -87,6 +110,73 @@ export const playerCore = new (class PlayerCore {
     else return this.track?.length;
   }
   onProgressChanged = new Callbacks<Action>();
+  onSeeked = new Callbacks<Action>();
+  onRateChanged = new Callbacks<Action>();
+
+  private _settingCurrentTime = false;
+  private _emittingSeeked = false;
+  private _cancelPendingSeek: (() => void) | null = null;
+
+  private emitSeeked() {
+    if (this._emittingSeeked) return;
+    this._emittingSeeked = true;
+    try {
+      this.onSeeked.invoke();
+    } finally {
+      this._emittingSeeked = false;
+    }
+  }
+
+  private clearPendingSeek() {
+    if (this._cancelPendingSeek) {
+      this._cancelPendingSeek();
+      this._cancelPendingSeek = null;
+    }
+  }
+
+  private clampSeekPosition(positionSec: number) {
+    if (!Number.isFinite(positionSec) || positionSec < 0) return 0;
+    const dur = this.duration;
+    if (dur && Number.isFinite(dur) && dur > 0) {
+      return Math.min(positionSec, dur);
+    }
+    return positionSec;
+  }
+
+  private seekWhenReady(positionSec: number, ct: CancelToken) {
+    this.clearPendingSeek();
+    const target = this.clampSeekPosition(positionSec);
+    try {
+      this.currentTime = target;
+    } catch {
+      // Some browsers reject setting currentTime before metadata is loaded.
+    }
+    if (
+      this.audio.readyState < HTMLMediaElement.HAVE_METADATA &&
+      typeof this.audio.addEventListener === "function"
+    ) {
+      let done = false;
+      const cleanup = () => {
+        if (done) return;
+        done = true;
+        this.audio.removeEventListener?.("loadedmetadata", onMetadata);
+        if (this._cancelPendingSeek === cleanup) {
+          this._cancelPendingSeek = null;
+        }
+      };
+      const onMetadata = () => {
+        cleanup();
+        if (ct.cancelled) return;
+        const clamped = this.clampSeekPosition(positionSec);
+        try {
+          this.currentTime = clamped;
+        } catch {}
+      };
+      this._cancelPendingSeek = cleanup;
+      ct.onCancelled.add(cleanup);
+      this.audio.addEventListener("loadedmetadata", onMetadata);
+    }
+  }
 
   get isVideo() {
     return this.track?.type == "video";
@@ -191,6 +281,12 @@ export const playerCore = new (class PlayerCore {
     this.audio.addEventListener("volumechange", () =>
       this.onVolumeChanged.invoke(),
     );
+    this.audio.addEventListener("seeked", () => {
+      if (!this._settingCurrentTime) this.emitSeeked();
+    });
+    this.audio.addEventListener("ratechange", () => {
+      this.onRateChanged.invoke();
+    });
 
     // audio.volume doesn't work in iOS
     this.volumeByGainNode = isIOS && this.audio !== window.mcloudNative?.audio;
@@ -258,6 +354,7 @@ export const playerCore = new (class PlayerCore {
     );
     var oldTrack = this.track;
     this._loadct.cancel();
+    this.clearPendingSeek();
     const ct = (this._loadct = new CancelToken());
     this._loadTask = null;
     const playRequest = ++this._playRequest;
@@ -341,9 +438,91 @@ export const playerCore = new (class PlayerCore {
     }
     return cur;
   }
+  async loadTrackAt(
+    track: Track | null,
+    positionSec = 0,
+    autoplay = false,
+    reason: "restore" | "" = "",
+  ): Promise<PlayResult> {
+    console.info(
+      "[PlayerCore] loadTrackAt: " +
+        (track ? `id ${track.id}: ${track.name} - ${track.artist}` : "(null)"),
+      { positionSec, autoplay, reason },
+    );
+    const oldTrack = this.track;
+    this._loadct.cancel();
+    this.clearPendingSeek();
+    const ct = (this._loadct = new CancelToken());
+    this._loadTask = null;
+    const playRequest = ++this._playRequest;
+    this.track = track;
+    this._loadRetryTimer.tryCancel();
+
+    if (!track) {
+      this.loadUrl(null);
+      this.trackProfile = null;
+      this.normalizingGain.value = 1;
+      this.state = "none";
+      this.trackChangedReason = reason;
+      this.onTrackChanged.invoke();
+      return { ok: true };
+    }
+
+    const sameTrack =
+      oldTrack === track ||
+      (track.url && oldTrack?.url === track.url) ||
+      (track.blob && track.blob === oldTrack?.blob);
+
+    try {
+      if (!sameTrack) {
+        this.loadUrl(null);
+        this.trackProfile = null;
+        this.normalizingGain.value = 1;
+        this.state = autoplay ? "stalled" : "paused";
+        await this.loadTrack(track);
+        if (ct.cancelled) return { ok: false, error: "cancelled" };
+      } else if (!this.audioLoaded) {
+        this.state = autoplay ? "stalled" : "paused";
+        await this.loadTrack(track);
+        if (ct.cancelled) return { ok: false, error: "cancelled" };
+      } else if (!autoplay) {
+        if (!this.audio.paused) this.audio.pause();
+        this.state = "paused";
+      }
+
+      this.seekWhenReady(positionSec, ct);
+      this.trackChangedReason = reason;
+      this.onTrackChanged.invoke();
+
+      if (autoplay) {
+        if (ct.cancelled || playRequest !== this._playRequest) {
+          return { ok: false, error: "cancelled" };
+        }
+        return await this.playWithResult();
+      } else {
+        if (!this.audio.paused) this.audio.pause();
+        if (this.track && this.audio.paused) this.state = "paused";
+        return { ok: true };
+      }
+    } catch (error) {
+      if (ct.cancelled || playRequest !== this._playRequest) {
+        return { ok: false, error: "cancelled" };
+      }
+      console.error("loadTrackAt() error", error);
+      this.state = "none";
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
   async play() {
+    await this.playWithResult();
+  }
+  async playWithResult(): Promise<PlayResult> {
     const playRequest = ++this._playRequest;
     const ct = this._loadct;
+    if (!this.track) return { ok: false, error: "no_track" };
     try {
       // Keep WebAudio activation in the user's gesture, before any await.
       if (this.volumeByGainNode && !playerFX.webAudioInited) {
@@ -351,12 +530,30 @@ export const playerCore = new (class PlayerCore {
       }
       if (this.volumeByGainNode) playerFX.resumeWebAudio();
       await this.ensureLoaded();
-      if (ct.cancelled || playRequest !== this._playRequest || !this.track) return;
+      if (ct.cancelled || playRequest !== this._playRequest || !this.track) {
+        return { ok: false, error: "cancelled" };
+      }
       await this.audio.play(); // The native bridge may also return undefined.
+      if (ct.cancelled || playRequest !== this._playRequest) {
+        return { ok: false, error: "cancelled" };
+      }
+      return { ok: true };
     } catch (error) {
-      if (ct.cancelled || playRequest !== this._playRequest) return;
+      if (ct.cancelled || playRequest !== this._playRequest) {
+        return { ok: false, error: "cancelled" };
+      }
+      if (isAutoplayBlockedError(error)) {
+        console.warn("play() blocked by autoplay policy", error);
+        if (!this.audio.paused) this.audio.pause();
+        this.state = this.track ? "paused" : "none";
+        return { ok: false, error: "autoplay_blocked" };
+      }
       console.error("play() error", error);
       this.state = "none";
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   }
   async ensureLoaded() {

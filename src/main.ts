@@ -40,6 +40,8 @@ import { settingsUI } from "./Settings/SettingsUI";
 import { msgcli } from "./API/MessageClient";
 import { nowPlaying } from "./Track/NowPlaying";
 import { listenTogether } from "./Player/ListenTogether";
+import { crossDevice } from "./Player/CrossDevice";
+import { CrossDeviceDialog, initCrossDeviceUI } from "./Player/CrossDeviceDialog";
 import { search } from "./Track/Search";
 import * as Lyrics from "./Lyrics/Lyrics";
 import { LyricsView } from "./Lyrics/LyricsView";
@@ -73,6 +75,8 @@ function init() {
   notes.init();
   nowPlaying.init();
   listenTogether.init();
+  crossDevice.init();
+  initCrossDeviceUI();
   comments.init();
   listIndex.init();
   msgcli.init();
@@ -123,6 +127,8 @@ function injectStyle() {
 
 export {
   api,
+  crossDevice,
+  CrossDeviceDialog,
   discussion,
   listIndex,
   Lyrics,
