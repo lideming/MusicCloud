@@ -123,6 +123,7 @@ class SettingsDialog extends Dialog {
 
   constructor() {
     super();
+    this.width = "360px";
     const { theme, style } = getThemeAndStyle();
     this.addContent(
       <SettingItem label={() => I`UI color:`}>

@@ -1540,22 +1540,48 @@ a {
 }
 .setting-item {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 10px;
   margin: 10px 0;
+  .setting-label {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+}
+.radio-container {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px;
 }
 .radio-option.btn {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 2px 8px;
+  min-width: auto;
+  border: none;
+  line-height: 1.5;
+  white-space: nowrap;
+  box-shadow: none;
   &.selected {
     background: var(--color-primary);
     color: #fff;
-    border-color: transparent;
+    &:hover {
+      background: var(--color-primary-darker);
+    }
   }
   &:not(.selected) {
     background: none;
     color: var(--color-text-gray);
     text-shadow: none;
-    box-shadow: none;
-    border-color: transparent;
+    &:hover {
+      background: var(--color-bg-ee);
+      color: var(--color-text);
+    }
   }
 }
 .add-plugins {
