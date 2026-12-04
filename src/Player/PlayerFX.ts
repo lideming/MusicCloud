@@ -1,5 +1,6 @@
 import { Dialog, Ref, Timer, View } from "../Infra/viewlib";
 import { ui } from "../Infra/UI";
+import { createMusicMarker } from "./MusicSpectrum";
 import { playerCore } from "./PlayerCore";
 
 export const playerFX = new (class PlayerFX {
@@ -9,7 +10,7 @@ export const playerFX = new (class PlayerFX {
   analyser: AnalyserNode;
   gainNode: GainNode;
   private _syncDelayMs = 0;
-  private _calibrationDucked = false;
+  private dry: GainNode;
 
   get webAudioInited() {
     return !!this.ctx;
@@ -25,25 +26,21 @@ export const playerFX = new (class PlayerFX {
     return this._syncDelayMs;
   }
 
-  private computeGainValue() {
-    const base = playerCore.volumeByGainNode
-      ? playerCore.getEffectiveGain()
-      : 1;
-    return this._calibrationDucked ? base * 0.08 : base;
-  }
-
   init() {}
-  initWebAudio() {
+  initWebAudio(context?: AudioContext) {
     if (this.webAudioInited) return;
     console.info("[PlayerFX] switching to WebAudio");
-    this.ctx = new AudioContext({ latencyHint: "playback" });
-    this.source = this.ctx.createMediaElementSource(playerCore.audio);
+    const ctx = context ?? new AudioContext({ latencyHint: "playback" });
+    this.source = ctx.createMediaElementSource(playerCore.audio);
+    this.ctx = ctx;
     this.gainNode = this.ctx.createGain();
-    this.gainNode.gain.value = this.computeGainValue();
+    this.gainNode.gain.value = playerCore.volumeByGainNode ? playerCore.getEffectiveGain() : 1;
     if (typeof this.ctx.createDelay === "function") {
       this.syncDelayNode = this.ctx.createDelay(2.0);
       this.syncDelayNode.delayTime.value = this._syncDelayMs / 1000;
-      this.source.connect(this.syncDelayNode);
+      this.dry = this.ctx.createGain();
+      this.source.connect(this.dry);
+      this.dry.connect(this.syncDelayNode);
       this.syncDelayNode.connect(this.gainNode);
     } else {
       this.source.connect(this.gainNode);
@@ -72,11 +69,7 @@ export const playerFX = new (class PlayerFX {
     playerCore.onStateChanged.add(() => {
       if (playerCore.state === "playing") {
         this.resumeWebAudio();
-      } else if (
-        playerCore.state === "paused" &&
-        this.ctx.state === "running" &&
-        !this._calibrationDucked
-      ) {
+      } else if (playerCore.state === "paused" && this.ctx.state === "running") {
         this.suspendTimer.timeout(1000); // wait for fading effect
       }
     });
@@ -100,62 +93,67 @@ export const playerFX = new (class PlayerFX {
       this.syncDelayNode.delayTime.value = clamped / 1000;
     }
   }
-  setCalibrationDucking(ducked: boolean) {
-    this._calibrationDucked = ducked;
-    if (ducked && this.webAudioInited) {
-      this.suspendTimer.tryCancel();
+  async prepareMusicAudio(signal: AbortSignal) {
+    if (this.isNativeAudioBypass) throw new Error("native_audio_unsupported");
+    this.suspendTimer.tryCancel();
+    if (this.ctx) {
+      if (this.ctx.state !== "running") await this.ctx.resume();
+      return;
     }
-    if (!this.webAudioInited || !this.gainNode) return;
-    this.gainNode.gain.value = this.computeGainValue();
-  }
-  scheduleCalibrationChirp(
-    audioTime: number,
-    samples: Float32Array,
-    gain = 0.7,
-  ): AudioBufferSourceNode | null {
-    if (this.isNativeAudioBypass) return null;
-    this.initWebAudio();
-    this.resumeWebAudio();
-    const sr = this.ctx.sampleRate || 48000;
-    const buffer = this.ctx.createBuffer(1, samples.length, sr);
-    buffer.getChannelData(0).set(samples);
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
-    const g = this.ctx.createGain();
-    g.gain.value = gain;
-    src.connect(g);
-    g.connect(this.ctx.destination);
-    src.onended = () => {
-      try {
-        src.disconnect();
-        g.disconnect();
-      } catch {}
+    // A remote tab may be playing ordinary HTML audio but still lack WebAudio
+    // activation. Do not irreversibly reroute its element into a suspended graph.
+    const ctx = new AudioContext({ latencyHint: "playback" });
+    const close = () => {
+      if (ctx.state !== "closed") void ctx.close().catch(() => {});
     };
-    const startAt = Math.max(this.ctx.currentTime, audioTime);
-    src.start(startAt);
-    return src;
-  }
-  scheduleConfirmChime(audioTime: number): AudioBufferSourceNode | null {
-    if (this.isNativeAudioBypass) return null;
-    this.initWebAudio();
-    this.resumeWebAudio();
-    const sr = this.ctx.sampleRate || 48000;
-    const durationSec = 0.08;
-    const length = Math.max(1, Math.round(sr * durationSec));
-    const samples = new Float32Array(length);
-    const attackSamples = Math.max(1, Math.round(sr * 0.005));
-    for (let i = 0; i < length; i++) {
-      const t = i / sr;
-      const env =
-        (i < attackSamples ? i / attackSamples : 1) *
-        Math.exp(-t / 0.028) *
-        (1 - i / length);
-      const wave =
-        Math.sin(2 * Math.PI * 880 * t) +
-        0.35 * Math.sin(2 * Math.PI * 1760 * t);
-      samples[i] = wave * env;
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      if (ctx.state !== "running") await ctx.resume();
+      if (!signal.aborted) this.initWebAudio(ctx);
+    } finally {
+      signal.removeEventListener("abort", close);
+      if (this.ctx !== ctx) close();
     }
-    return this.scheduleCalibrationChirp(audioTime, samples, 0.35);
+  }
+
+  async markMusic(slot: number, count: number, captureReference: boolean, signal: AbortSignal) {
+    await this.prepareMusicAudio(signal);
+    if (!this.syncDelayNode || signal.aborted) throw new Error("calibration_interrupted");
+    const marker = await createMusicMarker(this.ctx, slot, count, captureReference);
+    if (signal.aborted) {
+      marker.dispose();
+      throw new Error("calibration_interrupted");
+    }
+    const wet = this.ctx.createGain();
+    wet.gain.value = 0;
+    this.source.connect(marker.input);
+    marker.output.connect(wet);
+    wet.connect(this.syncDelayNode);
+    // Let the short FIR fill before fading over; keep the ordinary music path
+    // connected throughout, including cancellation during the transition.
+    const begin = this.ctx.currentTime + 0.06;
+    const fade = (param: AudioParam, target: number, at: number) => {
+      param.cancelScheduledValues(this.ctx.currentTime);
+      param.setValueAtTime(param.value, at);
+      param.linearRampToValueAtTime(target, at + 0.025);
+    };
+    fade(this.dry.gain, 0, begin);
+    fade(wet.gain, 1, begin);
+    signal.addEventListener(
+      "abort",
+      () => {
+        const now = this.ctx.currentTime;
+        fade(this.dry.gain, 1, now);
+        fade(wet.gain, 0, now);
+        setTimeout(() => {
+          this.source.disconnect(marker.input);
+          wet.disconnect();
+          marker.dispose();
+        }, 80);
+      },
+      { once: true },
+    );
+    return marker;
   }
   initAnalyser() {
     this.initWebAudio();

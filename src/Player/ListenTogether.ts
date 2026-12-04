@@ -6,10 +6,11 @@ import {
   LtMemberInfo,
   LtPlaybackState,
   LtRoomSnapshot,
-  LtCalibrateSchedule,
+  MusicPrepareEvent,
+  MusicRoundEvent,
   LtRoomUpdatedEvent,
   LtStateUpdatedEvent,
-  LtCalibrateResultEvent,
+  MusicResultEvent,
   LtInitialStatePayload,
   PlayingStateNowPlaying,
   PlayingStateTrackInfo,
@@ -18,13 +19,12 @@ import { playerCore, PlayResult } from "./PlayerCore";
 import { playerFX } from "./PlayerFX";
 import { crossDevice } from "./CrossDevice";
 import {
-  generateChirp,
-  analyzeCalibrationRecording,
   isMicrophoneCaptureSupported,
   requestMicrophoneStream,
   stopMediaStream,
   recordMicrophone,
 } from "./AcousticSync";
+import { estimateMusicOffsets } from "./MusicSpectrum";
 import { user } from "../API/User";
 import { router } from "../Infra/Router";
 import { Callbacks, Action, numLimit } from "../Infra/utils";
@@ -36,8 +36,9 @@ export type {
   LtMemberInfo,
   LtPlaybackState,
   LtRoomSnapshot,
-  LtCalibrateSchedule,
-  LtCalibrateResultEvent,
+  MusicPrepareEvent,
+  MusicRoundEvent,
+  MusicResultEvent,
 };
 
 export type CalibrationPhase =
@@ -45,6 +46,7 @@ export type CalibrationPhase =
   | "preparing"
   | "recording"
   | "listening"
+  | "verifying"
   | "analyzing"
   | "done"
   | "error";
@@ -54,6 +56,18 @@ export interface CalibrationStatus {
   detectedCount?: number;
   totalCount?: number;
   error?: string;
+}
+
+interface MusicCalibration {
+  id: string;
+  revision: number;
+  round: number;
+  clients: string[];
+  mic: MediaStream | null;
+  abort: AbortController;
+  marker: Awaited<ReturnType<typeof playerFX.markMusic>> | null;
+  timer?: ReturnType<typeof setTimeout>;
+  settle?: ReturnType<typeof setTimeout>;
 }
 
 const DRIFT_INTERVAL_NORMAL_MS = 1000;
@@ -124,11 +138,11 @@ export const listenTogether = new (class ListenTogether {
   private _driftIntervalMs = 0;
   private _autoplayToast: Toast | null = null;
 
-  private _pendingMicStream: MediaStream | null = null;
-  private _handledCalibrationId: string | null = null;
-  private _unduckTimer: ReturnType<typeof setTimeout> | null = null;
-  private _calibFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-  private _calibrating = false;
+  private _music: MusicCalibration | null = null;
+  private _lastMusicId: string | null = null;
+  // Room-position bias of this media element when the last mic verification passed.
+  // Used only to keep the coarse playback controller from undoing that acoustic alignment.
+  private _verifiedMediaBias = 0;
 
   get inRoom(): boolean {
     return this.room !== null;
@@ -167,16 +181,18 @@ export const listenTogether = new (class ListenTogether {
   }
 
   get isCalibrating(): boolean {
-    return this._calibrating;
+    return !!this._music;
   }
 
   get canStartAcousticCalibration(): boolean {
     return Boolean(
       this.inRoom &&
-        this.room!.members.length >= 2 &&
-        !this._calibrating &&
-        !playerFX.isNativeAudioBypass &&
-        isMicrophoneCaptureSupported(),
+      this.room!.members.length >= 2 &&
+      this.room!.members.length <= 4 &&
+      this.playingRoomTrack &&
+      !this._music &&
+      !playerFX.isNativeAudioBypass &&
+      isMicrophoneCaptureSupported(),
     );
   }
 
@@ -216,18 +232,9 @@ export const listenTogether = new (class ListenTogether {
       (data: LtStateUpdatedEvent) => this.handleStateUpdated(data),
       true,
     );
-    msgcli.listenEvent(
-      "lt-calibrate-schedule",
-      (data: LtCalibrateSchedule) => {
-        void this.handleCalibrateSchedule(data);
-      },
-      true,
-    );
-    msgcli.listenEvent(
-      "lt-calibrate-result",
-      (data: LtCalibrateResultEvent) => this.handleCalibrateResult(data),
-      true,
-    );
+    msgcli.listenEvent("lt-music-prepare", (e: MusicPrepareEvent) => void this.prepareMusic(e), true);
+    msgcli.listenEvent("lt-music-capture", (e: MusicRoundEvent) => this.captureMusic(e), true);
+    msgcli.listenEvent("lt-music-result", (e: MusicResultEvent) => this.musicResult(e), true);
 
     msgcli.onLogin.add(() => {
       if (this.pendingJoinRoomId && !this.inRoom) {
@@ -237,24 +244,26 @@ export const listenTogether = new (class ListenTogether {
     });
 
     msgcli.onDisconnected.add(() => {
-      if (this.inRoom || this._calibrating) {
+      if (this.inRoom || this._music) {
         this.clearRoomState();
       }
     });
 
     user.onSwitchedUser.add((userInfo) => {
-      if (!userInfo && (this.inRoom || this._calibrating)) {
+      if (!userInfo && (this.inRoom || this._music)) {
         this.clearRoomState();
       }
     });
 
     playerCore.onTrackChanged.add(() => {
+      this.playbackDiscontinuity();
       if (!this.inRoom || this.applyingRemoteState) return;
       this.inaccessibleTrackName = null;
       if (this.canControl) this.scheduleStatePush();
     });
 
     playerCore.onStateChanged.add(() => {
+      if (playerCore.state !== "playing") this.playbackDiscontinuity();
       if (playerCore.isPlaying && this._autoplayToast) {
         this._autoplayToast.close();
         this._autoplayToast = null;
@@ -266,7 +275,9 @@ export const listenTogether = new (class ListenTogether {
       this.syncDriftLoop();
     });
 
+    playerCore.audio.addEventListener("seeking", () => this.playbackDiscontinuity());
     playerCore.onSeeked.add(() => {
+      this.playbackDiscontinuity();
       if (!this.inRoom || this.applyingRemoteState) return;
       if (
         this._expectedSeekTarget !== null &&
@@ -293,6 +304,7 @@ export const listenTogether = new (class ListenTogether {
         return;
       }
       this._expectedPllRate = null;
+      this.playbackDiscontinuity();
       if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) {
         this._nominalPlaybackRate = rate;
       }
@@ -351,9 +363,7 @@ export const listenTogether = new (class ListenTogether {
           artist: track!.artist ?? "",
           thumburl: track!.thumburl ?? "",
           length:
-            typeof duration === "number" && Number.isFinite(duration)
-              ? duration
-              : track!.length ?? 0,
+            typeof duration === "number" && Number.isFinite(duration) ? duration : (track!.length ?? 0),
         }
       : null;
     const pos = playerCore.currentTime;
@@ -362,10 +372,8 @@ export const listenTogether = new (class ListenTogether {
       nowPlaying,
       trackInfo,
       paused: !playerCore.isPlaying,
-      positionSec:
-        typeof pos === "number" && Number.isFinite(pos) && pos >= 0 ? pos : 0,
-      playbackRate:
-        typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : 1,
+      positionSec: typeof pos === "number" && Number.isFinite(pos) && pos >= 0 ? pos : 0,
+      playbackRate: typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : 1,
     };
   }
 
@@ -479,6 +487,7 @@ export const listenTogether = new (class ListenTogether {
     const clamped = Number.isFinite(trimMs)
       ? Math.round(numLimit(trimMs, -MANUAL_TRIM_LIMIT_MS, MANUAL_TRIM_LIMIT_MS))
       : 0;
+    if (this._music) return;
     this.manualTrimMs = clamped;
     if (this.inRoom) {
       playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
@@ -486,113 +495,92 @@ export const listenTogether = new (class ListenTogether {
     this.onRoomChanged.invoke();
   }
 
+  private get playingRoomTrack() {
+    return (
+      !!this.room?.state &&
+      !this.room.state.paused &&
+      playerCore.state === "playing" &&
+      !playerCore.audio.seeking &&
+      this.room.state.trackid === playerCore.track?.id
+    );
+  }
+
   async resetAcousticCalibration(): Promise<boolean> {
-    if (!this.inRoom || !msgcli.connected || msgcli.loginState !== "done") {
-      return false;
-    }
+    if (!this.room?.calibratedAt || !msgcli.connected) return false;
     const ans = await msgcli.sendQueryAsync({
-      cmd: "lt.calibrateApply",
-      reset: true,
+      cmd: "lt.musicReset",
+      roomId: this.room.roomId,
+      calibratedAt: this.room.calibratedAt,
     });
-    if (ans.resp === "ok" && ans.room) {
-      this.room = ans.room;
-      this.manualTrimMs = 0;
-      playerFX.setSyncDelayMs(0);
-      this.setCalibrationStatus({ phase: "idle" });
-      this.syncDriftLoop();
-      this.onRoomChanged.invoke();
-      return true;
-    }
-    return false;
+    return ans.resp === "ok";
+  }
+
+  private beginMusic(id: string, revision: number): MusicCalibration {
+    const run: MusicCalibration = {
+      id,
+      revision,
+      round: 0,
+      clients: [],
+      mic: null,
+      abort: new AbortController(),
+      marker: null,
+    };
+    this._music = run;
+    this.stopDriftLoop(false);
+    this.armTimeout(run);
+    return run;
+  }
+
+  private armTimeout(run: MusicCalibration) {
+    clearTimeout(run.timer);
+    run.timer = setTimeout(() => this.failMusic(run, "calibration_timeout"), 29000);
   }
 
   async startAcousticCalibration(): Promise<boolean> {
-    if (!this.inRoom || this.room!.members.length < 2) {
-      this.setCalibrationStatus({ phase: "error", error: "need_two_devices" });
-      return false;
-    }
-    if (playerFX.isNativeAudioBypass) {
-      this.setCalibrationStatus({ phase: "error", error: "native_audio_unsupported" });
-      return false;
-    }
-    if (!isMicrophoneCaptureSupported()) {
-      this.setCalibrationStatus({ phase: "error", error: "mic_unsupported" });
-      return false;
-    }
-    if (this._calibrating) return false;
-    if (!msgcli.connected || msgcli.loginState !== "done") {
-      this.setCalibrationStatus({ phase: "error", error: "not_connected" });
-      return false;
-    }
-
-    this._calibrating = true;
+    if (!this.canStartAcousticCalibration || !msgcli.connected || !this.room?.state) return false;
+    const roomId = this.room.roomId;
+    const run = this.beginMusic(crypto.randomUUID(), this.room.state.revision);
     this.setCalibrationStatus({ phase: "preparing" });
-
-    // Acquire WebAudio & microphone permission synchronously inside user gesture
-    let micStream: MediaStream | null = null;
     try {
-      playerFX.initWebAudio();
-      playerFX.resumeWebAudio();
-      micStream = await requestMicrophoneStream();
-    } catch (err: any) {
-      this._calibrating = false;
-      const errName = err?.name || err?.message || "";
-      const code =
-        errName === "NotAllowedError" || errName === "PermissionDeniedError"
-          ? "mic_denied"
-          : errName === "mic_unsupported"
-            ? "mic_unsupported"
-            : "mic_failed";
-      this.setCalibrationStatus({ phase: "error", error: code });
-      return false;
-    }
-
-    if (!this.inRoom) {
-      stopMediaStream(micStream);
-      this._calibrating = false;
-      return false;
-    }
-
-    try {
-      await msgcli.syncClock(5);
-      if (!this.inRoom || !msgcli.connected) {
-        stopMediaStream(micStream);
-        this._calibrating = false;
-        return false;
-      }
-
-      this._pendingMicStream = micStream;
+      // Start both activation and permission acquisition in the original gesture.
+      const audio = playerFX.prepareMusicAudio(run.abort.signal);
+      const microphone = requestMicrophoneStream().then((mic) => {
+        if (this._music !== run) {
+          stopMediaStream(mic);
+          return;
+        }
+        run.mic = mic;
+        for (const track of mic.getTracks())
+          track.addEventListener("ended", () => this.failMusic(run, "mic_failed"), {
+            once: true,
+            signal: run.abort.signal,
+          });
+      });
+      await Promise.all([audio, microphone]);
+      if (this._music !== run) return false;
       const ans = await msgcli.sendQueryAsync({
-        cmd: "lt.calibrateStart",
-        leadInMs: 1200,
-        slotSpacingMs: 850,
+        cmd: "lt.musicStart",
+        roomId,
+        revision: run.revision,
+        calibrationId: run.id,
       });
-
-      if (ans.resp !== "ok" || !ans.schedule) {
-        this.releasePendingMicStream();
-        this._calibrating = false;
-        this.setCalibrationStatus({
-          phase: "error",
-          error: ans.reason || ans.resp || "calibrate_start_failed",
-        });
-        return false;
-      }
-
-      // Trigger handler directly if broadcast hasn't arrived yet (deduped by calibrationId)
-      void this.handleCalibrateSchedule(ans.schedule);
-      return true;
-    } catch (err: any) {
-      this.releasePendingMicStream();
-      this._calibrating = false;
-      this.setCalibrationStatus({
-        phase: "error",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (ans.resp !== "ok") throw new Error(ans.reason || ans.resp);
+      return this._music === run;
+    } catch (err) {
+      this.failMusic(
+        run,
+        err instanceof Error && err.name === "NotAllowedError" ? "mic_denied" : "calibration_failed",
+      );
       return false;
     }
   }
 
+  cancelAcousticCalibration() {
+    if (this._music) this.failMusic(this._music, "calibration_interrupted");
+  }
+
   private enterRoom(room: LtRoomSnapshot) {
+    if (this.room && this.room.roomId !== room.roomId) this.clearRoomState();
     this.stopDriftLoop(false);
     this.room = room;
     this.inaccessibleTrackName = null;
@@ -626,16 +614,13 @@ export const listenTogether = new (class ListenTogether {
     ++this._statePushSeq;
     this._statePushQueued = false;
     this.stopDriftLoop(true);
-    this.clearUnduckTimer();
-    this.releasePendingMicStream();
-    this._calibrating = false;
-    this._handledCalibrationId = null;
+    this.releaseMusic();
+    this._verifiedMediaBias = 0;
     if (this._autoplayToast) {
       this._autoplayToast.close();
       this._autoplayToast = null;
     }
 
-    playerFX.setCalibrationDucking(false);
     playerFX.setSyncDelayMs(0);
     this._nominalPlaybackRate = 1;
     this.setAudioPlaybackRate(1);
@@ -650,22 +635,47 @@ export const listenTogether = new (class ListenTogether {
     this.onCalibrationChanged.invoke();
   }
 
-  private releasePendingMicStream() {
-    if (this._pendingMicStream) {
-      stopMediaStream(this._pendingMicStream);
-      this._pendingMicStream = null;
+  private releaseMusic() {
+    const run = this._music;
+    if (!run) return;
+    this._lastMusicId = run.id;
+    this._music = null;
+    clearTimeout(run.timer);
+    clearTimeout(run.settle);
+    run.abort.abort();
+    stopMediaStream(run.mic);
+  }
+
+  private failMusic(run: MusicCalibration, error: string, notify = true) {
+    if (this._music !== run) return;
+    this.releaseMusic();
+    playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
+    this.setCalibrationStatus({ phase: "error", error });
+    this.syncDriftLoop();
+    if (notify && msgcli.connected)
+      void msgcli.sendQueryAsync({ cmd: "lt.musicCancel", calibrationId: run.id }).catch(() => {});
+  }
+
+  private playbackDiscontinuity() {
+    this.cancelAcousticCalibration();
+    if (this.room?.calibratedAt) {
+      void this.resetAcousticCalibration().catch(() => {});
+      this.clearVerifiedMusic();
     }
   }
 
-  private clearUnduckTimer() {
-    if (this._unduckTimer != null) {
-      clearTimeout(this._unduckTimer);
-      this._unduckTimer = null;
+  private clearVerifiedMusic() {
+    if (this.room) {
+      this.room.calibratedAt = null;
+      for (const m of this.room.members) {
+        m.acousticOffsetMs = null;
+        m.syncDelayMs = 0;
+      }
     }
-    if (this._calibFallbackTimer != null) {
-      clearTimeout(this._calibFallbackTimer);
-      this._calibFallbackTimer = null;
-    }
+    this.manualTrimMs = 0;
+    this._verifiedMediaBias = 0;
+    playerFX.setSyncDelayMs(0);
+    if (this.calibrationStatus.phase === "done") this.setCalibrationStatus({ phase: "idle" });
   }
 
   private setCalibrationStatus(status: CalibrationStatus) {
@@ -732,16 +742,23 @@ export const listenTogether = new (class ListenTogether {
     if (!ev || !ev.room) return;
     if (!this.inRoom || this.room!.roomId !== ev.room.roomId) return;
 
-    const stillMember =
-      !msgcli.clientId ||
-      ev.room.members.some((m) => m.clientId === msgcli.clientId);
+    const stillMember = !msgcli.clientId || ev.room.members.some((m) => m.clientId === msgcli.clientId);
     if (!stillMember) {
       this.clearRoomState();
       return;
     }
 
+    const wasVerified = this.isCalibrated;
+    const run = this._music;
+    const membersChanged =
+      this.room!.members.length !== ev.room.members.length ||
+      this.room!.members.some((m) => !ev.room.members.some((n) => n.clientId === m.clientId));
     this.room = ev.room;
-    playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
+    if (run && (membersChanged || (run.round && ev.room.activeCalibrationId !== run.id))) {
+      this.failMusic(run, "calibration_interrupted", false);
+    }
+    if (wasVerified && !ev.room.calibratedAt) this.clearVerifiedMusic();
+    if (!this._music) playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
     this.syncDriftLoop();
     this.onRoomChanged.invoke();
   }
@@ -749,13 +766,10 @@ export const listenTogether = new (class ListenTogether {
   private handleStateUpdated(ev: LtStateUpdatedEvent) {
     if (!ev || !this.inRoom || ev.roomId !== this.room!.roomId) return;
     const state = ev.state;
+    if (state && this.room!.state && state.revision <= this.room!.state.revision) return;
+    if (this._music) this.failMusic(this._music, "playback_changed", false);
+    if (this.isCalibrated) this.clearVerifiedMusic();
     if (state) {
-      if (
-        this.room!.state &&
-        state.revision < this.room!.state.revision
-      ) {
-        return;
-      }
       this.room!.state = state;
     } else {
       this.room!.state = null;
@@ -763,10 +777,7 @@ export const listenTogether = new (class ListenTogether {
 
     // Anti-echo: don't re-load or seek ourselves on our own broadcast
     if (state && msgcli.clientId && state.updatedByClientId === msgcli.clientId) {
-      this._lastAppliedRevision = Math.max(
-        this._lastAppliedRevision,
-        state.revision,
-      );
+      this._lastAppliedRevision = Math.max(this._lastAppliedRevision, state.revision);
       if (Number.isFinite(state.playbackRate) && state.playbackRate > 0) {
         this._nominalPlaybackRate = state.playbackRate;
       }
@@ -931,12 +942,13 @@ export const listenTogether = new (class ListenTogether {
     const state = this.room?.state;
     return Boolean(
       this.inRoom &&
-        state &&
-        !state.paused &&
-        state.trackid > 0 &&
-        !this.inaccessibleTrackName &&
-        playerCore.track?.id === state.trackid &&
-        playerCore.isPlaying,
+      !this._music &&
+      state &&
+      !state.paused &&
+      state.trackid > 0 &&
+      !this.inaccessibleTrackName &&
+      playerCore.track?.id === state.trackid &&
+      playerCore.isPlaying,
     );
   }
 
@@ -975,25 +987,20 @@ export const listenTogether = new (class ListenTogether {
     }
     const state = this.room!.state!;
     const targetRate =
-      Number.isFinite(state.playbackRate) && state.playbackRate > 0
-        ? state.playbackRate
-        : 1;
+      Number.isFinite(state.playbackRate) && state.playbackRate > 0 ? state.playbackRate : 1;
     const targetPos = estimateLtPosition(state, msgcli.getServerNow());
     const currentPos = playerCore.currentTime;
     if (typeof currentPos !== "number" || !Number.isFinite(currentPos)) return;
 
-    const drift = currentPos - targetPos;
+    const drift = currentPos - targetPos - this._verifiedMediaBias;
     const absDrift = Math.abs(drift);
-    const deadband = this.isCalibrated
-      ? DRIFT_DEADBAND_CALIBRATED_SEC
-      : DRIFT_DEADBAND_NORMAL_SEC;
+    const deadband = this.isCalibrated ? DRIFT_DEADBAND_CALIBRATED_SEC : DRIFT_DEADBAND_NORMAL_SEC;
 
     if (absDrift <= deadband) {
       this.setAudioPlaybackRate(targetRate);
     } else if (absDrift < DRIFT_SEEK_THRESHOLD_SEC) {
       const nudge = numLimit(absDrift * 0.18, 0.015, 0.06);
-      const nextRate =
-        drift > 0 ? Math.max(0.5, targetRate - nudge) : targetRate + nudge;
+      const nextRate = drift > 0 ? Math.max(0.5, targetRate - nudge) : targetRate + nudge;
       this.setAudioPlaybackRate(nextRate);
     } else {
       this.setAudioPlaybackRate(targetRate);
@@ -1001,223 +1008,124 @@ export const listenTogether = new (class ListenTogether {
     }
   }
 
-  private async handleCalibrateSchedule(
-    schedule: LtCalibrateSchedule,
-  ): Promise<void> {
-    if (!schedule || !this.inRoom || schedule.roomId !== this.room!.roomId) {
+  private async prepareMusic(e: MusicPrepareEvent) {
+    if (
+      !this.room ||
+      this.room.roomId !== e.roomId ||
+      !msgcli.clientId ||
+      !e.clients.includes(msgcli.clientId) ||
+      this._lastMusicId === e.calibrationId
+    )
+      return;
+    const slot = e.clients.indexOf(msgcli.clientId);
+    let run = this._music;
+    // Only the initiating gesture can supply a microphone. Never prompt on a broadcast.
+    if ((!run || run.id !== e.calibrationId) && (slot === 0 || e.round !== 1)) return;
+    if (!run || run.id !== e.calibrationId) {
+      if (run) this.failMusic(run, "calibration_busy", false);
+      run = this.beginMusic(e.calibrationId, e.revision);
+    }
+    if (e.round !== run.round + 1) return;
+    if (
+      !this.playingRoomTrack ||
+      e.revision !== this.room.state?.revision ||
+      this.applyingRemoteState ||
+      (slot === 0 && !run.mic)
+    ) {
+      this.failMusic(run, "playback_changed");
       return;
     }
-    if (this._handledCalibrationId === schedule.calibrationId) return;
-    this._handledCalibrationId = schedule.calibrationId;
-
-    const isListener =
-      Boolean(msgcli.clientId) &&
-      schedule.listenerClientId === msgcli.clientId;
-    const mySlot = schedule.slots.find((s) => s.clientId === msgcli.clientId);
-
-    if (!playerFX.isNativeAudioBypass) {
-      playerFX.initWebAudio();
-      playerFX.resumeWebAudio();
-      playerFX.setCalibrationDucking(true);
-
-      if (mySlot && playerFX.ctx) {
-        const sr = playerFX.ctx.sampleRate || 48000;
-        const chirp = generateChirp(sr);
-        const deltaSec =
-          (mySlot.emitServerTime - msgcli.getServerNow()) / 1000;
-        const audioTime = Math.max(
-          playerFX.ctx.currentTime + 0.01,
-          playerFX.ctx.currentTime + deltaSec,
-        );
-        playerFX.scheduleCalibrationChirp(audioTime, chirp, 0.7);
-      }
-    }
-
-    const lastEmitTime = schedule.slots.reduce(
-      (max, s) => Math.max(max, s.emitServerTime),
-      schedule.startServerTime,
-    );
-
-    if (!isListener) {
-      this.setCalibrationStatus({
-        phase: "listening",
-        totalCount: schedule.slots.length,
-      });
-      this.clearUnduckTimer();
-      const unduckMs = Math.max(
-        300,
-        lastEmitTime - msgcli.getServerNow() + 650,
-      );
-      this._unduckTimer = setTimeout(() => {
-        this._unduckTimer = null;
-        playerFX.setCalibrationDucking(false);
-        if (this.calibrationStatus.phase === "listening") {
-          this.setCalibrationStatus({ phase: "analyzing" });
-          this._calibFallbackTimer = setTimeout(() => {
-            this._calibFallbackTimer = null;
-            if (this.calibrationStatus.phase === "analyzing") {
-              this.setCalibrationStatus(
-                this.isCalibrated
-                  ? {
-                      phase: "done",
-                      detectedCount: this.room!.members.filter(
-                        (m) => m.acousticOffsetMs != null,
-                      ).length,
-                      totalCount: this.room!.members.length,
-                    }
-                  : { phase: "idle" },
-              );
-            }
-          }, 5000);
-        }
-      }, unduckMs);
-      return;
-    }
-
-    // Listener path: record across all slots, analyze, and submit offsets
-    const stream = this._pendingMicStream;
-    this._pendingMicStream = null;
-
+    run.round = e.round;
+    run.clients = e.clients;
+    const { signal } = run.abort;
+    this.armTimeout(run);
     this.setCalibrationStatus({
-      phase: "recording",
-      totalCount: schedule.slots.length,
+      phase: e.round === 2 ? "verifying" : "listening",
+      totalCount: e.clients.length,
     });
-
     try {
-      const recordDurationMs = Math.max(
-        1500,
-        lastEmitTime - msgcli.getServerNow() + 750,
-      );
-      const anchorAudioTime = playerFX.ctx.currentTime;
-      const anchorServerTime = msgcli.getServerNow();
-
-      const recorded = await recordMicrophone(
-        recordDurationMs,
-        playerFX.ctx,
-        stream ?? undefined,
-      );
-      playerFX.setCalibrationDucking(false);
-
-      if (!this.inRoom || this.room!.roomId !== schedule.roomId) {
-        this._calibrating = false;
-        return;
-      }
-
-      this.setCalibrationStatus({
-        phase: "analyzing",
-        totalCount: schedule.slots.length,
+      const marker =
+        run.marker ?? (await playerFX.markMusic(slot, e.clients.length, slot === 0, signal));
+      if (signal.aborted) return;
+      run.marker = marker;
+      if (e.round === 2) playerFX.setSyncDelayMs(e.delays![slot]);
+      const ans = await msgcli.sendQueryAsync({
+        cmd: "lt.musicReady",
+        calibrationId: run.id,
+        round: e.round,
+        delayMs: playerFX.syncDelayMs,
       });
-
-      const recordStartServerTime =
-        anchorServerTime + (recorded.startAudioTime - anchorAudioTime) * 1000;
-      const expectedSlot0Sample =
-        schedule.slots.length > 0
-          ? Math.round(
-              ((schedule.slots[0].emitServerTime - recordStartServerTime) /
-                1000) *
-                recorded.sampleRate,
-            )
-          : undefined;
-
-      const analysis = analyzeCalibrationRecording(
-        recorded.samples,
-        recorded.sampleRate,
-        schedule.slots,
-        {
-          expectedSlot0Sample:
-            typeof expectedSlot0Sample === "number" && expectedSlot0Sample >= 0
-              ? expectedSlot0Sample
-              : undefined,
-        },
-      );
-
-      const detected = analysis.results.filter((r) => r.detected);
-      if (!analysis.ok || detected.length < 2) {
-        this._calibrating = false;
-        this.setCalibrationStatus({
-          phase: "error",
-          detectedCount: detected.length,
-          totalCount: schedule.slots.length,
-          error: analysis.reason || "insufficient_detections",
-        });
-        return;
-      }
-
-      const applyAns = await msgcli.sendQueryAsync({
-        cmd: "lt.calibrateApply",
-        calibrationId: schedule.calibrationId,
-        offsets: detected.map((r) => ({
-          clientId: r.clientId,
-          offsetMs: Math.round(r.offsetMs * 100) / 100,
-          confidence: Math.round(r.confidence * 100) / 100,
-        })),
-        verifyChimeDelayMs: 600,
-      });
-
-      this._calibrating = false;
-      if (applyAns.resp !== "ok") {
-        this.setCalibrationStatus({
-          phase: "error",
-          detectedCount: detected.length,
-          totalCount: schedule.slots.length,
-          error: applyAns.reason || applyAns.resp || "calibrate_apply_failed",
-        });
-      }
-    } catch (err: any) {
-      playerFX.setCalibrationDucking(false);
-      stopMediaStream(stream);
-      this._calibrating = false;
-      this.setCalibrationStatus({
-        phase: "error",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (ans.resp !== "ok" && !signal.aborted && run.round === e.round)
+        this.failMusic(run, ans.reason || ans.resp);
+    } catch (err) {
+      if (!signal.aborted)
+        this.failMusic(run, err instanceof Error ? err.message : "calibration_failed");
     }
   }
 
-  private handleCalibrateResult(ev: LtCalibrateResultEvent) {
-    if (!ev || !this.inRoom || ev.roomId !== this.room!.roomId) return;
-    this.clearUnduckTimer();
-    playerFX.setCalibrationDucking(false);
-    this._calibrating = false;
+  private captureMusic(e: MusicRoundEvent) {
+    const run = this._music;
+    if (
+      !run?.mic ||
+      run.id !== e.calibrationId ||
+      run.round !== e.round ||
+      run.settle !== undefined ||
+      this.room?.roomId !== e.roomId
+    )
+      return;
+    // Discard audio already queued before participants installed their markers / delays.
+    run.settle = setTimeout(() => void this.measureMusic(run), 2200);
+  }
 
-    if (ev.room) {
-      this.room = ev.room;
-    }
-
-    if (ev.reset) {
-      this.manualTrimMs = 0;
-      playerFX.setSyncDelayMs(0);
-      this.setCalibrationStatus({ phase: "idle" });
-    } else {
-      const delayMs = this.effectiveSyncDelayMs;
-      playerFX.setSyncDelayMs(delayMs);
-
-      if (
-        typeof ev.verifyChimeServerTime === "number" &&
-        Number.isFinite(ev.verifyChimeServerTime) &&
-        !playerFX.isNativeAudioBypass
-      ) {
-        playerFX.initWebAudio();
-        playerFX.resumeWebAudio();
-        const targetServerTime = ev.verifyChimeServerTime + delayMs;
-        const deltaSec = (targetServerTime - msgcli.getServerNow()) / 1000;
-        const chimeAudioTime = Math.max(
-          playerFX.ctx.currentTime + 0.01,
-          playerFX.ctx.currentTime + deltaSec,
-        );
-        playerFX.scheduleConfirmChime(chimeAudioTime);
-      }
-
-      const detectedCount = this.room!.members.filter(
-        (m) => m.acousticOffsetMs != null,
-      ).length;
+  private async measureMusic(run: MusicCalibration) {
+    if (this._music !== run) return;
+    const round = run.round;
+    const { signal } = run.abort;
+    try {
       this.setCalibrationStatus({
-        phase: "done",
-        detectedCount,
-        totalCount: this.room!.members.length,
+        phase: round === 2 ? "verifying" : "recording",
+        totalCount: run.clients.length,
       });
+      const mic = await recordMicrophone(4000, playerFX.ctx, run.mic!, signal);
+      if (signal.aborted) return;
+      if (!this.playingRoomTrack) throw new Error("playback_changed");
+      const reference = run.marker!.finish();
+      this.setCalibrationStatus({ phase: "analyzing" });
+      const matches = estimateMusicOffsets(reference, mic, run.clients.length);
+      if (matches.length !== run.clients.length || matches.some((m) => !m || !Number.isFinite(m.lagMs)))
+        throw new Error("insufficient_detections");
+      run.settle = undefined;
+      const ans = await msgcli.sendQueryAsync({
+        cmd: "lt.musicMeasure",
+        calibrationId: run.id,
+        round,
+        lagsMs: matches.map((m) => m!.lagMs),
+      });
+      if (ans.resp !== "ok" && !signal.aborted) this.failMusic(run, ans.reason || ans.resp);
+    } catch (err) {
+      if (!signal.aborted)
+        this.failMusic(run, err instanceof Error ? err.message : "calibration_failed");
     }
+  }
 
+  private musicResult(e: MusicResultEvent) {
+    const run = this._music;
+    if (!run || run.id !== e.calibrationId || this.room?.roomId !== e.roomId) return;
+    this.room = e.room;
+    if (e.error || run.round !== 2 || !this.room.calibratedAt || !this.playingRoomTrack) {
+      this.failMusic(run, e.error || "playback_changed", false);
+      return;
+    }
+    this.releaseMusic();
+    this.manualTrimMs = 0; // absorbed into this round's measured absolute delay
+    playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
+    this._verifiedMediaBias =
+      playerCore.currentTime - estimateLtPosition(this.room.state, msgcli.getServerNow());
+    this.setCalibrationStatus({
+      phase: "done",
+      detectedCount: run.clients.length,
+      totalCount: run.clients.length,
+    });
     this.syncDriftLoop();
     this.onRoomChanged.invoke();
   }

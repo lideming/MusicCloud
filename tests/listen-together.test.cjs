@@ -149,7 +149,7 @@ function makeTrack(
   };
 }
 
-function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesProvider } = {}) {
+function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesProvider, getUserMedia, matches, lockedAudio } = {}) {
   const sockets = [];
   const toasts = [];
   const scheduledTimeouts = [];
@@ -178,7 +178,8 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
   let micStoppedCount = 0;
 
   class MockAudioContext {
-    state = "running";
+    state = lockedAudio ? "suspended" : "running";
+    audioWorklet = {addModule: async () => {}};
     destination = { isDestination: true };
     sampleRate = sampleRate;
     resumes = 0;
@@ -186,6 +187,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
       return getAudioTime();
     }
     createMediaElementSource() {
+      if (lockedAudio) lockedAudio.rerouted = true;
       return {
         connections: [],
         connect(target) {
@@ -208,7 +210,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     }
     createGain() {
       const node = {
-        gain: { value: 1 },
+        gain: { value: 1, cancelScheduledValues() {}, setValueAtTime(v) {this.value = v;}, linearRampToValueAtTime(v) {this.value = v;} },
         connections: [],
         connect(target) {
           this.connections.push(target);
@@ -245,36 +247,18 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
       return src;
     }
     createMediaStreamSource() {
-      return {
-        connect() {},
-        disconnect() {},
-      };
-    }
-    createScriptProcessor() {
-      const proc = {
-        onaudioprocess: null,
-        connect() {
-          if (micSamplesProvider) {
-            queueMicrotask(() => {
-              const buf = micSamplesProvider();
-              if (proc.onaudioprocess && buf) {
-                proc.onaudioprocess({
-                  inputBuffer: { getChannelData: () => buf },
-                });
-              }
-            });
-          }
-        },
-        disconnect() {},
-      };
-      return proc;
+      return { connect(node) {
+        if (micSamplesProvider) queueMicrotask(() => node.port.onmessage?.({data:micSamplesProvider()}));
+      }, disconnect() {} };
     }
     addEventListener() {}
     resume() {
       this.resumes++;
+      if (lockedAudio) return new Promise((_resolve,reject) => { this.rejectResume = reject; });
       this.state = "running";
       return Promise.resolve();
     }
+    close() { this.state="closed"; this.rejectResume?.(new Error("closed")); return Promise.resolve(); }
     suspend() {
       this.state = "suspended";
       return Promise.resolve();
@@ -375,18 +359,20 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     Date: CustomDate,
     WebSocket: TrackedWebSocket,
     AudioContext: MockAudioContext,
+    AudioWorkletNode: class { port = { close() {}, postMessage() {} }; disconnect() {} },
     navigator: {
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
       mediaDevices: {
-        getUserMedia: async () => ({
+        getUserMedia: getUserMedia || (async () => ({
           getTracks: () => [
             {
+              addEventListener() {},
               stop() {
                 micStoppedCount++;
               },
             },
           ],
-        }),
+        })),
       },
     },
     window: {
@@ -401,6 +387,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     },
     HTMLMediaElement: { HAVE_METADATA: 1 },
     DOMException: globalThis.DOMException,
+    AbortController, crypto: globalThis.crypto,
     URL,
     Blob,
     performance,
@@ -419,7 +406,17 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     },
   };
 
+  const marks = [];
   const mocks = {
+    "./MusicSpectrum": {
+      createMusicMarker: async (_ctx, slot, count, ref) => {
+        const m = {input: {}, output: {connect() {}}, slot, count, ref, disposed: false,
+          finish: () => ({sampleRate, samples: new Float32Array(8)}), dispose() {this.disposed = true;}};
+        marks.push(m);
+        return m;
+      },
+      estimateMusicOffsets: () => matches.shift(),
+    },
     "@yuuza/webfx": { ...utils, Timer },
     "../Infra/viewlib": { ...utils, Timer, Dialog: class {}, View: class {}, Toast: toastApi },
     "../Infra/Router": { router: { addRoute: (r) => routes.push(r) } },
@@ -502,7 +499,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     routes,
     scheduledTimeouts,
     scheduledIntervals,
-    scheduledSources,
+    scheduledSources, marks,
     getDelayNode: () => delayNodeInstance,
     getMusicGain: () => musicGainInstance,
     getMicStoppedCount: () => micStoppedCount,
@@ -512,134 +509,6 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
   };
 }
 
-// Deterministic PRNG (Mulberry32) for reproducible synthetic acoustic signals
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function addFractionalSignal(target, signal, fractionalIndex, gain) {
-  const baseIdx = Math.floor(fractionalIndex);
-  const frac = fractionalIndex - baseIdx;
-  for (let i = 0; i < signal.length; i++) {
-    const idx = baseIdx + i;
-    const s =
-      (1 - frac) * signal[i] + (i > 0 ? frac * signal[i - 1] : 0);
-    if (idx >= 0 && idx < target.length) {
-      target[idx] += s * gain;
-    }
-  }
-}
-
-// ============================================================
-// 1. AcousticSync DSP Tests
-// ============================================================
-
-test("AcousticSync recovers sub-0.5ms offsets with additive noise and room reflections, and rejects silent slot", () => {
-  const h = createHarness();
-  const { generateChirp, analyzeCalibrationRecording } = h.acoustic;
-
-  const sampleRate = 48000;
-  const chirp = generateChirp(sampleRate, 0.04, 1800, 6200);
-
-  // 4 slots spaced by 850 ms:
-  // Slot 0: 0 ms (reference)
-  // Slot 1: +183.4 ms (e.g. Bluetooth speaker)
-  // Slot 2: -22.6 ms (faster DAC + inverted polarity)
-  // Slot 3: missing/silent (muted device)
-  const slots = [
-    { clientId: "dev0", emitServerTime: 10000 },
-    { clientId: "dev1", emitServerTime: 10850 },
-    { clientId: "dev2", emitServerTime: 11700 },
-    { clientId: "dev3", emitServerTime: 12550 },
-  ];
-
-  const totalSec = 4.2;
-  const recording = new Float32Array(Math.round(totalSec * sampleRate));
-  const rand = mulberry32(20261202);
-
-  // Additive background noise
-  for (let i = 0; i < recording.length; i++) {
-    recording[i] = (rand() * 2 - 1) * 0.06;
-  }
-
-  // Place chirps with exact fractional sample positions + delayed room reflection (+14.2 ms at 0.35x)
-  const slot0Sample = 0.25 * sampleRate; // 250 ms into recording
-  const slot1Sample = slot0Sample + ((850 + 183.4) / 1000) * sampleRate;
-  const slot2Sample = slot0Sample + ((1700 - 22.6) / 1000) * sampleRate;
-  const reflDelaySamples = (14.2 / 1000) * sampleRate;
-
-  // Slot 0 + reflection
-  addFractionalSignal(recording, chirp, slot0Sample, 0.85);
-  addFractionalSignal(recording, chirp, slot0Sample + reflDelaySamples, 0.3);
-
-  // Slot 1 (weaker remote speaker + reflection)
-  addFractionalSignal(recording, chirp, slot1Sample, 0.35);
-  addFractionalSignal(recording, chirp, slot1Sample + reflDelaySamples * 1.2, 0.14);
-
-  // Slot 2 (inverted polarity speaker + reflection)
-  addFractionalSignal(recording, chirp, slot2Sample, -0.5);
-  addFractionalSignal(recording, chirp, slot2Sample + reflDelaySamples * 0.8, -0.18);
-
-  // Slot 3: intentionally silent (only background noise)
-
-  // Test both with expectedSlot0Sample provided AND omitted
-  for (const opts of [{ expectedSlot0Sample: slot0Sample + 350 }, {}]) {
-    const analysis = analyzeCalibrationRecording(recording, sampleRate, slots, opts);
-    assert.equal(analysis.ok, true);
-    assert.equal(analysis.results.length, 4);
-
-    assert.equal(analysis.results[0].detected, true);
-    assert.equal(analysis.results[0].offsetMs, 0);
-
-    assert.equal(analysis.results[1].detected, true);
-    assert.ok(
-      Math.abs(analysis.results[1].offsetMs - 183.4) < 0.5,
-      `Expected dev1 offset near +183.4 ms, got ${analysis.results[1].offsetMs}`,
-    );
-
-    assert.equal(analysis.results[2].detected, true);
-    assert.ok(
-      Math.abs(analysis.results[2].offsetMs - -22.6) < 0.5,
-      `Expected dev2 offset near -22.6 ms, got ${analysis.results[2].offsetMs}`,
-    );
-
-    assert.equal(analysis.results[3].detected, false);
-  }
-});
-
-// ============================================================
-// 2. computeSyncDelays Tests
-// ============================================================
-
-test("computeSyncDelays gives slowest device 0 ms and faster devices positive delay clamped 0..2000", () => {
-  const h = createHarness();
-  const delays = h.acoustic.computeSyncDelays([
-    { clientId: "dev0", offsetMs: 0 },
-    { clientId: "dev1", offsetMs: 183.4 },
-    { clientId: "dev2", offsetMs: -22.6 },
-  ]);
-
-  assert.equal(delays.get("dev1"), 0);
-  assert.equal(delays.get("dev0"), 183.4);
-  assert.equal(delays.get("dev2"), 206);
-
-  // Clamping test for extreme offset spread (> 2000 ms)
-  const clamped = h.acoustic.computeSyncDelays([
-    { clientId: "slow", offsetMs: 2500 },
-    { clientId: "fast", offsetMs: 0 },
-  ]);
-  assert.equal(clamped.get("slow"), 0);
-  assert.equal(clamped.get("fast"), 2000);
-});
-
-// ============================================================
 // 3. MessageClient.syncClock Tests
 // ============================================================
 
@@ -864,244 +733,214 @@ test("ListenTogether create/join/leave, state sync, anti-echo, private track, co
 });
 
 // ============================================================
-// 5. Calibration Schedule, Chirp Timing, Result Delay & Reset on Leave
-// ============================================================
-
-test("ListenTogether calibration schedules chirp, applies syncDelayMs + verify chime, supports manual trim, and resets on leave", async () => {
-  const nowRef = { value: 100000 };
-  const audioTimeRef = { value: 20.0 };
-  const h = createHarness({ nowRef, audioTimeRef });
-  const ws = h.loginSocket("cli-a", "Phone");
-  await flushMicrotasks();
-
-  // Create room as host
-  const createPromise = h.listenTogether.createRoom("host");
-  const createMsg = ws.sent.find((m) => m.cmd === "lt.create");
-  const room = {
-    roomId: "SYNC01",
-    hostClientId: "cli-a",
-    controlMode: "host",
-    members: [
-      { clientId: "cli-a", userId: 1, username: "alice", clientName: "Phone", isHost: true, acousticOffsetMs: null, syncDelayMs: 0 },
-      { clientId: "cli-b", userId: 1, username: "alice", clientName: "Speaker", isHost: false, acousticOffsetMs: null, syncDelayMs: 0 },
-    ],
-    state: null,
-    calibratedAt: null,
-  };
-  ws.receive({ resp: "ok", queryId: createMsg.queryId, room, serverTime: 100000 });
-  await createPromise;
-
-  // WebAudio should NOT be force-initialized while syncDelayMs === 0
-  assert.equal(h.playerFX.webAudioInited, false);
-
-  // Incoming calibration schedule where cli-b is listener and cli-a emits at serverTime 101850 (+1.85s from now)
-  ws.receive({
-    cmd: "event",
-    event: "lt-calibrate-schedule",
-    data: {
-      roomId: "SYNC01",
-      calibrationId: "cal-1",
-      listenerClientId: "cli-b",
-      listenerClientName: "Speaker",
-      startServerTime: 101000,
-      slotSpacingMs: 850,
-      slots: [
-        { clientId: "cli-b", clientName: "Speaker", slotIndex: 0, emitServerTime: 101000 },
-        { clientId: "cli-a", clientName: "Phone", slotIndex: 1, emitServerTime: 101850 },
-      ],
-      serverTime: 100000,
-    },
-  });
-  await flushMicrotasks();
-
-  // Music should be ducked and chirp scheduled at audioTime = 20.0 + 1.85 = 21.85s directly to destination
-  assert.equal(h.playerFX.webAudioInited, true);
-  assert.ok(h.getMusicGain().gain.value < 0.2);
-  assert.equal(h.scheduledSources.length, 1);
-  assert.ok(
-    Math.abs(h.scheduledSources[0].startedAt - 21.85) < 0.005,
-    `Expected chirp at 21.85s, got ${h.scheduledSources[0].startedAt}`,
-  );
-  assert.equal(h.listenTogether.calibrationStatus.phase, "listening");
-
-  // Calibration result arrives: cli-a gets syncDelayMs = 183.4 ms, verifyChimeServerTime = 104000
-  nowRef.value = 103400;
-  audioTimeRef.value = 23.4;
-  const calibratedRoom = {
-    ...room,
-    calibratedAt: 103400,
-    members: [
-      { ...room.members[0], acousticOffsetMs: 0, syncDelayMs: 183.4 },
-      { ...room.members[1], acousticOffsetMs: 183.4, syncDelayMs: 0 },
-    ],
-  };
-
-  ws.receive({
-    cmd: "event",
-    event: "lt-calibrate-result",
-    data: {
-      roomId: "SYNC01",
-      calibrationId: "cal-1",
-      reset: false,
-      verifyChimeServerTime: 104000,
-      room: calibratedRoom,
-      serverTime: 103400,
-    },
-  });
-
-  // Music unducked, syncDelayNode set to 0.1834s, confirmation chime scheduled at verifyChimeServerTime + syncDelayMs
-  assert.equal(h.getMusicGain().gain.value, 1);
-  assert.ok(Math.abs(h.playerFX.syncDelayMs - 183.4) < 0.01);
-  assert.ok(Math.abs(h.getDelayNode().delayTime.value - 0.1834) < 0.0001);
-  assert.equal(h.scheduledSources.length, 2);
-  // Delta = (104000 + 183.4 - 103400) / 1000 = 0.7834s -> audioTime = 23.4 + 0.7834 = 24.1834s
-  assert.ok(
-    Math.abs(h.scheduledSources[1].startedAt - 24.1834) < 0.005,
-    `Expected confirm chime at 24.1834s, got ${h.scheduledSources[1].startedAt}`,
-  );
-  assert.equal(h.listenTogether.calibrationStatus.phase, "done");
-
-  // Manual ear fine-tune (+15 ms) updates effective delay to 198.4 ms
-  h.listenTogether.setManualTrimMs(15);
-  assert.ok(Math.abs(h.playerFX.syncDelayMs - 198.4) < 0.01);
-  assert.ok(Math.abs(h.getDelayNode().delayTime.value - 0.1984) < 0.0001);
-
-  // Calibrated drift check uses tight 0.025s deadband (0.08s drift nudges rate!)
-  const t1 = makeTrack(77, { length: 200 });
-  h.playerCore.track = t1;
+// During these room tests only the spectral estimator and the browser boundaries
+// are controlled. Samples, microphone ownership, round sequencing, normal player
+// events and WebSocket commands pass through the production implementations.
+async function calibrationRoom(options) {
+  const h = createHarness(options);
+  const ws = h.loginSocket("a");
+  await flush();
+  h.playerCore.track = makeTrack(7);
   h.playerCore.state = "playing";
-  h.listenTogether.room.state = {
-    revision: 5,
-    listid: 0,
-    position: 0,
-    trackid: 77,
-    profile: "256k",
-    trackName: "T77",
-    trackArtist: "A",
-    thumburl: "",
-    length: 200,
-    paused: false,
-    positionSec: 10,
-    playbackRate: 1,
-    anchorServerTime: 103400,
-    updatedByClientId: "cli-a",
+  h.audio.paused = false;
+  const room = {
+    roomId: "room",
+    hostClientId: "b",
+    controlMode: "host",
+    calibratedAt: null,
+    activeCalibrationId: null,
+    members: ["a", "b"].map((clientId) => ({ clientId, syncDelayMs: 0, acousticOffsetMs: null })),
+    state: {
+      revision: 3,
+      trackid: 7,
+      positionSec: 12,
+      length: 180,
+      anchorServerTime: h.getNow(),
+      paused: false,
+      playbackRate: 1,
+    },
   };
-  h.audio.currentTime = 10.08;
+  h.audio.currentTime = 12.18;
+  const creating = h.listenTogether.createRoom();
+  const command = (cmd) => ws.sent.filter((e) => e.cmd === cmd).at(-1);
+  const answer = (req, data = {}) => ws.receive({ resp: "ok", queryId: req.queryId, ...data });
+  const event = (name, data) =>
+    ws.receive({ cmd: "event", event: name, data: { roomId: room.roomId, ...data } });
+  answer(command("lt.create"), { room });
+  await creating;
+  const start = async () => {
+    const p = h.listenTogether.startAcousticCalibration();
+    await flush();
+    const req = command("lt.musicStart");
+    assert.ok(req);
+    answer(req);
+    assert.equal(await p, true);
+    return req.calibrationId;
+  };
+  const prepare = async (calibrationId, round, delays, clients = ["a", "b"]) => {
+    event("lt-music-prepare", { calibrationId, round, delays, clients, revision: 3 });
+    await flush();
+    const req = command("lt.musicReady");
+    assert.equal(req.round, round);
+    answer(req);
+    return req;
+  };
+  const capture = async (calibrationId, round) => {
+    event("lt-music-capture", { calibrationId, round });
+    const timer = h.scheduledTimeouts.findLast((t) => !t.cancelled && !t.ran && t.delay === 2200);
+    assert.ok(timer);
+    timer.ran = true;
+    timer.fn();
+    await flush();
+  };
+  const result = (calibrationId, error, room) =>
+    event("lt-music-result", { calibrationId, error, room });
+  return { ...h, ws, room, command, answer, event, start, prepare, capture, result };
+}
+
+test("music delay is provisional until a second capture verifies actual playback; drift retains the verified media phase", async () => {
+  const matches = [
+    [
+      { slot: 0, lagMs: -200, confidence: 12 },
+      { slot: 1, lagMs: -99, confidence: 10 },
+    ],
+    [
+      { slot: 0, lagMs: 50, confidence: 9 },
+      { slot: 1, lagMs: 51, confidence: 9 },
+    ],
+  ];
+  const h = await calibrationRoom({ micSamplesProvider: () => new Float32Array(192000), matches });
+  h.listenTogether.setManualTrimMs(7);
+  const id = await h.start();
+  assert.equal((await h.prepare(id, 1, null)).delayMs, 7);
   h.listenTogether.runDriftCheck();
-  assert.ok(h.audio.playbackRate < 1, "Calibrated 80ms drift should gently slow playbackRate");
-
-  // Leaving room automatically resets syncDelayMs to 0 and playbackRate to 1
-  const leavePromise = h.listenTogether.leaveRoom();
-  const leaveMsg = ws.sent.find((m) => m.cmd === "lt.leave");
-  ws.receive({ resp: "ok", queryId: leaveMsg.queryId });
-  await leavePromise;
-
-  assert.equal(h.playerFX.syncDelayMs, 0);
-  assert.equal(h.getDelayNode().delayTime.value, 0);
   assert.equal(h.audio.playbackRate, 1);
+  await h.capture(id, 1);
+  const one = h.command("lt.musicMeasure");
+  assert.deepEqual(one.lagsMs, [-200, -99]);
+  h.answer(one);
+  assert.equal(h.getMicStoppedCount(), 0);
+  assert.equal(h.listenTogether.isCalibrated, false);
+  assert.equal((await h.prepare(id, 2, [108, 0])).delayMs, 108);
+  assert.equal(h.marks.length, 1, "the reference tap and music filter stay attached across both passes");
+  h.event("lt-room-updated", { room: { ...h.room, activeCalibrationId: id } });
+  assert.equal(h.playerFX.syncDelayMs, 108, "a room metadata broadcast cannot replace a trial delay");
+  await h.capture(id, 2);
+  const two = h.command("lt.musicMeasure");
+  assert.deepEqual(two.lagsMs, [50, 51]);
+  h.answer(two);
+  assert.equal(h.listenTogether.isCalibrated, false);
+  const verified = {
+    ...h.room,
+    calibratedAt: h.getNow(),
+    members: h.room.members.map((m, i) => ({
+      ...m,
+      syncDelayMs: i ? 0 : 108,
+      acousticOffsetMs: i ? 108 : 0,
+    })),
+  };
+  h.result(id, null, verified);
+  assert.equal(h.getMicStoppedCount(), 1);
+  assert.equal(h.listenTogether.manualTrimMs, 0);
+  assert.equal(h.listenTogether.calibrationStatus.phase, "done");
+  h.listenTogether.runDriftCheck();
+  assert.equal(h.audio.playbackRate, 1, "PLL must retain the original 180ms media phase");
+  h.audio.currentTime += 0.1;
+  h.listenTogether.runDriftCheck();
+  assert.ok(h.audio.playbackRate < 1);
+  const again = await h.start();
+  assert.equal((await h.prepare(again, 1, null)).delayMs, 108);
+  await h.prepare(again, 2, [80, 0]);
+  h.result(again, "verification_failed", verified);
+  assert.equal(h.listenTogether.calibrationStatus.phase, "error");
+  assert.equal(h.playerFX.syncDelayMs, 108);
+  assert.equal(h.scheduledSources.length, 0);
+  assert.equal(h.getMicStoppedCount(), 2);
+  h.playerCore.currentTime = 30;
+  assert.ok(h.command("lt.musicReset"));
+  assert.equal(h.listenTogether.isCalibrated, false);
+  assert.equal(h.playerFX.syncDelayMs, 0);
 });
 
-test("ListenTogether listener startAcousticCalibration records chirps, analyzes offsets, and sends lt.calibrateApply", async () => {
-  const nowRef = { value: 200000 };
-  const audioTimeRef = { value: 5.0 };
-  const sampleRate = 48000;
-
-  // Build synthetic mic capture matching schedule: slot 0 at +1200ms (0ms offset), slot 1 at +2050ms (+95.5ms offset)
-  let syntheticRecording = null;
-  const h = createHarness({
-    nowRef,
-    audioTimeRef,
-    sampleRate,
-    micSamplesProvider: () => syntheticRecording,
-  });
-
-  const chirp = h.acoustic.generateChirp(sampleRate);
-  syntheticRecording = new Float32Array(Math.round(3.5 * sampleRate));
-  addFractionalSignal(syntheticRecording, chirp, Math.round(1.2 * sampleRate), 0.9);
-  addFractionalSignal(
-    syntheticRecording,
-    chirp,
-    (1.2 + (850 + 95.5) / 1000) * sampleRate,
-    0.5,
-  );
-
-  const ws = h.loginSocket("cli-host", "Laptop");
-  await flushMicrotasks();
-
-  // Create room with 2 members
-  const createPromise = h.listenTogether.createRoom("host");
-  const createMsg = ws.sent.find((m) => m.cmd === "lt.create");
-  const room = {
-    roomId: "CAL99",
-    hostClientId: "cli-host",
-    controlMode: "host",
-    members: [
-      { clientId: "cli-host", userId: 1, username: "alice", clientName: "Laptop", isHost: true, acousticOffsetMs: null, syncDelayMs: 0 },
-      { clientId: "cli-bt", userId: 1, username: "alice", clientName: "BT Speaker", isHost: false, acousticOffsetMs: null, syncDelayMs: 0 },
-    ],
-    state: null,
-    calibratedAt: null,
-  };
-  ws.receive({ resp: "ok", queryId: createMsg.queryId, room, serverTime: 200000 });
-  await createPromise;
-
-  // Answer the 5 initial syncClock pings from createRoom
-  for (let i = 0; i < 5; i++) {
-    await flushMicrotasks();
-    const pendingPings = ws.sent.filter((m) => m.cmd === "ping");
-    const lastPing = pendingPings[pendingPings.length - 1];
-    if (lastPing) {
-      ws.receive({ resp: "ok", queryId: lastPing.queryId, serverTime: 200000 });
-    }
-  }
-  ws.sent.length = 0;
-
-  // Start calibration as listener
-  const startPromise = h.listenTogether.startAcousticCalibration();
-
-  // Respond to the 5 pre-calibration syncClock pings
-  for (let i = 0; i < 5; i++) {
-    await flush();
-    const pings = ws.sent.filter((m) => m.cmd === "ping");
-    assert.equal(pings.length, i + 1);
-    ws.receive({ resp: "ok", queryId: pings[i].queryId, serverTime: 200000 });
-  }
+test("cancel releases the mic and restores prior delay even with a capture outstanding; late success is ignored", async () => {
+  const h = await calibrationRoom({});
+  const id = await h.start();
+  await h.prepare(id, 1, null);
+  await h.capture(id, 1);
+  assert.equal(h.getMicStoppedCount(), 0);
+  h.playerCore.pause();
   await flush();
-
-  const calStartMsg = ws.sent.find((m) => m.cmd === "lt.calibrateStart");
-  assert.ok(calStartMsg);
-
-  const schedule = {
-    roomId: "CAL99",
-    calibrationId: "cal-run-1",
-    listenerClientId: "cli-host",
-    listenerClientName: "Laptop",
-    startServerTime: 201200,
-    slotSpacingMs: 850,
-    slots: [
-      { clientId: "cli-host", clientName: "Laptop", slotIndex: 0, emitServerTime: 201200 },
-      { clientId: "cli-bt", clientName: "BT Speaker", slotIndex: 1, emitServerTime: 202050 },
-    ],
-    serverTime: 200000,
-  };
-  ws.receive({ resp: "ok", queryId: calStartMsg.queryId, schedule });
-  await startPromise;
-  await flush();
-  await flush();
-
-  // Verify mic stream was cleanly stopped and lt.calibrateApply was sent with recovered offset ~95.5 ms
   assert.equal(h.getMicStoppedCount(), 1);
-  const applyMsg = ws.sent.find((m) => m.cmd === "lt.calibrateApply");
-  assert.ok(
-    applyMsg,
-    `Expected lt.calibrateApply to be sent; status=${JSON.stringify(h.listenTogether.calibrationStatus)} sent=${JSON.stringify(ws.sent)}`,
-  );
-  assert.equal(applyMsg.calibrationId, "cal-run-1");
-  assert.equal(applyMsg.offsets.length, 2);
-  const btOffset = applyMsg.offsets.find((o) => o.clientId === "cli-bt");
-  assert.ok(btOffset);
-  assert.ok(
-    Math.abs(btOffset.offsetMs - 95.5) < 0.5,
-    `Expected BT offset near +95.5 ms, got ${btOffset.offsetMs}`,
-  );
+  assert.equal(h.command("lt.musicCancel").calibrationId, id);
+  assert.equal(h.listenTogether.calibrationStatus.phase, "error");
+  h.result(id, null, { ...h.room, calibratedAt: h.getNow() });
+  assert.equal(h.listenTogether.isCalibrated, false);
+  assert.equal(h.command("lt.musicMeasure"), undefined);
+});
+
+test("a permission grant after leaving never starts calibration or retains a track", async () => {
+  let grant,
+    stopped = false;
+  const h = await calibrationRoom({ getUserMedia: () => new Promise((r) => (grant = r)) });
+  const pending = h.listenTogether.startAcousticCalibration();
+  await flush();
+  const leaving = h.listenTogether.leaveRoom();
+  h.answer(h.command("lt.leave"));
+  await leaving;
+  grant({
+    getTracks: () => [
+      {
+        stop() {
+          stopped = true;
+        },
+      },
+    ],
+  });
+  assert.equal(await pending, false);
+  assert.ok(stopped);
+  assert.equal(h.command("lt.musicStart"), undefined);
+});
+
+test("remote participants never request a microphone; membership change cancels a trial", async () => {
+  let prompts = 0;
+  const h = await calibrationRoom({
+    getUserMedia: async () => {
+      prompts++;
+      throw Error("unexpected");
+    },
+  });
+  h.event("lt-music-prepare", {
+    calibrationId: "unsolicited",
+    round: 1,
+    revision: 3,
+    clients: ["a", "b"],
+    delays: null,
+  });
+  assert.equal(h.listenTogether.isCalibrating, false);
+  await h.prepare("remote", 1, null, ["b", "a"]);
+  await h.prepare("remote", 2, [0, 75], ["b", "a"]);
+  assert.equal(h.playerFX.syncDelayMs, 75);
+  assert.equal(prompts, 0);
+  h.event("lt-room-updated", { room: { ...h.room, members: [h.room.members[0]] } });
+  assert.equal(h.listenTogether.isCalibrating, false);
+  assert.equal(h.playerFX.syncDelayMs, 0);
+});
+
+test("an unactivated remote WebAudio context does not take over the playing media element", async () => {
+  const lockedAudio = { rerouted: false };
+  const h = await calibrationRoom({ lockedAudio });
+  h.event("lt-music-prepare", {
+    calibrationId: "blocked",
+    round: 1,
+    clients: ["b", "a"],
+    revision: 3,
+    delays: null,
+  });
+  await flush();
+  assert.equal(lockedAudio.rerouted, false);
+  h.listenTogether.cancelAcousticCalibration();
+  await flush();
+  assert.equal(h.command("lt.musicReady"), undefined);
+  assert.equal(h.playerCore.state, "playing");
+  assert.equal(h.playerFX.webAudioInited, false);
 });

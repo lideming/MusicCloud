@@ -491,24 +491,19 @@ export interface LtRoomSnapshot {
   members: LtMemberInfo[];
   state: LtPlaybackState | null;
   calibratedAt: number | null;
+  activeCalibrationId: string | null;
 }
 
-export interface LtCalibrateSlot {
-  clientId: string;
-  clientName: string;
-  slotIndex: number;
-  emitServerTime: number;
-}
-
-export interface LtCalibrateSchedule {
+export interface MusicRoundEvent {
   roomId: string;
   calibrationId: string;
-  listenerClientId: string;
-  listenerClientName: string;
-  startServerTime: number;
-  slotSpacingMs: number;
-  slots: LtCalibrateSlot[];
-  serverTime: number;
+  round: 1 | 2;
+}
+
+export interface MusicPrepareEvent extends MusicRoundEvent {
+  revision: number;
+  clients: string[]; // slot zero owns the microphone
+  delays: number[] | null; // round two: proposed absolute output delays
 }
 
 export interface LtRoomUpdatedEvent {
@@ -522,13 +517,11 @@ export interface LtStateUpdatedEvent {
   serverTime: number;
 }
 
-export interface LtCalibrateResultEvent {
+export interface MusicResultEvent {
   roomId: string;
-  calibrationId?: string;
-  reset: boolean;
-  verifyChimeServerTime?: number;
+  calibrationId: string;
+  error: string | null;
   room: LtRoomSnapshot;
-  serverTime: number;
 }
 
 export interface LtInitialStatePayload {
@@ -537,12 +530,6 @@ export interface LtInitialStatePayload {
   paused?: boolean;
   positionSec?: number;
   playbackRate?: number;
-}
-
-export interface LtCalibrateOffsetInput {
-  clientId: string;
-  offsetMs: number;
-  confidence: number;
 }
 
 export interface QueryAnswer {
@@ -558,8 +545,6 @@ export interface QueryAnswer {
   commandId?: string;
   room?: LtRoomSnapshot | null;
   revision?: number;
-  schedule?: LtCalibrateSchedule;
-  verifyChimeServerTime?: number;
 }
 
 export type Query =
@@ -623,15 +608,8 @@ export type Query =
       cmd: "lt.transferHost";
       targetClientId: string;
     }
-  | {
-      cmd: "lt.calibrateStart";
-      leadInMs?: number;
-      slotSpacingMs?: number;
-    }
-  | {
-      cmd: "lt.calibrateApply";
-      calibrationId?: string;
-      reset?: boolean;
-      offsets?: LtCalibrateOffsetInput[];
-      verifyChimeDelayMs?: number;
-    };
+  | { cmd: "lt.musicStart"; calibrationId: string; roomId: string; revision: number }
+  | { cmd: "lt.musicReady"; calibrationId: string; round: number; delayMs: number }
+  | { cmd: "lt.musicMeasure"; calibrationId: string; round: number; lagsMs: number[] }
+  | { cmd: "lt.musicCancel"; calibrationId: string }
+  | { cmd: "lt.musicReset"; roomId: string; calibratedAt: number };

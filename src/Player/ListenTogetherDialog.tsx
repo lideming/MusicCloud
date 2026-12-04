@@ -84,7 +84,7 @@ export class ListenTogetherDialog extends Dialog {
   private _btnCalibrate = new ButtonView({
     text: () => I`Start acoustic calibration`,
     type: "inline",
-    onActive: () => void listenTogether.startAcousticCalibration(),
+    onActive: () => listenTogether.isCalibrating ? listenTogether.cancelAcousticCalibration() : void listenTogether.startAcousticCalibration(),
   });
   private _btnResetCalibrate = new ButtonView({
     text: () => I`Reset calibration`,
@@ -170,7 +170,7 @@ export class ListenTogetherDialog extends Dialog {
           <div class="lt-section-label">{() => I`Physical sync`}</div>
           <div class="lt-hint">
             {() =>
-              I`Put devices in the same room and calibrate speaker delay with the microphone.`
+              I`Play the same song on 2–4 devices in the room. Place the microphone where you listen.`
             }
           </div>
           <div ref={this._refCalibStatus} class="lt-calib-status" hidden></div>
@@ -319,7 +319,9 @@ export class ListenTogetherDialog extends Dialog {
       case "preparing":
         return { text: I`Preparing microphone...`, isError: false };
       case "recording":
-        return { text: I`Playing and recording test tones...`, isError: false };
+        return { text: I`Measuring the music at the microphone...`, isError: false };
+      case "verifying":
+        return { text: I`Checking the corrected music delay...`, isError: false };
       case "listening":
         return { text: I`Calibrating with room...`, isError: false };
       case "analyzing":
@@ -350,9 +352,8 @@ export class ListenTogetherDialog extends Dialog {
           case "need_two_devices":
             msg = I`At least 2 devices are needed to calibrate.`;
             break;
-          case "reference_slot_not_detected":
           case "insufficient_detections":
-            msg = I`Could not detect enough devices. Move devices closer and try again.`;
+            msg = I`Could not distinguish every speaker. Try a brighter passage and check that all devices are audible.`;
             break;
           default:
             msg = I`Calibration failed. Please try again.`;
@@ -435,7 +436,8 @@ export class ListenTogetherDialog extends Dialog {
     }
 
     this._btnCalibrate.updateWith({
-      disabled: !listenTogether.canStartAcousticCalibration,
+      text: listenTogether.isCalibrating ? I`Cancel` : I`Start acoustic calibration`,
+      disabled: !listenTogether.isCalibrating && !listenTogether.canStartAcousticCalibration,
     });
     this._btnResetCalibrate.hidden = !calibrated;
     this._btnResetCalibrate.updateWith({
@@ -444,6 +446,7 @@ export class ListenTogetherDialog extends Dialog {
 
     if (this._refTrimRow.value && this._refTrimSlider.value && this._refTrimValue.value) {
       this._refTrimRow.value.hidden = !calibrated;
+      this._refTrimSlider.value.disabled = listenTogether.isCalibrating;
       const trim = listenTogether.manualTrimMs;
       this._refTrimSlider.value.value = String(trim);
       this._refTrimValue.value.textContent = `${trim > 0 ? "+" : ""}${trim} ms`;
