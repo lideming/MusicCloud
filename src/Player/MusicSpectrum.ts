@@ -191,10 +191,15 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
     return missing;
   }
   const ref = resample(reference), heard = resample(mic);
-  const n = nextPow2(ref.length), portion = Math.round(0.65 * analysisRate);
+  // Use most of the four-second microphone capture. The former 650 ms
+  // snippets skipped over half of the recording and could both fall between
+  // treble transients. Keep some warm-up/trailing margin and two disjoint
+  // windows even if a capture ended early. FFT size and count do not change.
+  const n = nextPow2(ref.length);
+  const portion = Math.min(Math.round(1.5 * analysisRate), Math.floor(0.375 * Math.min(ref.length, heard.length)));
   const r = spectrum(ref, 0, ref.length, n, analysisRate * 0.02);
   const candidates: { lagMs: number; prominence: number; strength: number }[][] = Array.from({length: count}, () => []);
-  for (const fraction of [0.3, 0.7]) {
+  for (const fraction of [0.08, 0.92]) {
     const start = Math.floor((heard.length - portion) * fraction);
     const m = spectrum(heard, start, portion, n, portion / 5);
     const re = new Float64Array(n), im = new Float64Array(n);

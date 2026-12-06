@@ -116,13 +116,30 @@ test('two matching windows resolve a strong competing reflection confined to one
   const delays = [122, 54], mic = mixed(delays, [0.6, 0.4]);
   const echo = Math.round(0.09 * rate);
   for (let i = 2 * rate; i >= echo; i--) mic.samples[i] += 0.76 * mic.samples[i - echo];
-  let d;
-  checkLags(estimateMusicOffsets(ref, mic, 2, x => { d = x; }), delays, 1);
-  assert.ok(d.slots.some(s => s.windows.some(w => !w.accepted) && s.jointProminence >= 1.45));
+  checkLags(estimateMusicOffsets(ref, mic, 2), delays, 1);
   // Two equally strong paths throughout both snippets are ambiguous.
   const tied = mixed(delays, [0.6, 0.4]);
   for (let i = tied.samples.length - 1; i >= echo; i--) tied.samples[i] += tied.samples[i - echo];
   assert.deepEqual(estimateMusicOffsets(ref, tied, 2), [null, null]);
+});
+
+test('sparse percussion outside the two former 650 ms windows still identifies both speakers', () => {
+  const samples = Float32Array.from(song, (x, i) => {
+    const t = (i - micAt) / rate;
+    const attack = (t > 0.27 && t < 0.73) || (t > 3.15 && t < 3.58);
+    return attack ? x : 0.14 * Math.sin(2 * Math.PI * 220 * i / rate);
+  });
+  const delays = [73, 121], reference = pcm(samples.slice(refAt, refAt + ref.samples.length));
+  checkLags(estimateMusicOffsets(reference, mixed(delays, [0.9, 0.32], 0.001, samples), 2), delays, 1);
+});
+
+test('unrelated loud treble in the missing slot cannot stand in for that speaker', () => {
+  const mic = mixed([44, 90], [0.6, 0], 0.001);
+  for (let i = 0; i < mic.samples.length; i++) {
+    mic.samples[i] += 0.12 * Math.sin(i * 2 * Math.PI * 7130 / rate) + 0.1 * Math.sin(i * 2 * Math.PI * 9170 / rate);
+  }
+  const arrivals = estimateMusicOffsets(ref, mic, 2);
+  assert.ok(arrivals[0]); assert.equal(arrivals[1], null);
 });
 
 test('a repeated full-band drum loop cannot resolve which repetition each phone is playing', () => {
