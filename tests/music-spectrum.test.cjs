@@ -102,8 +102,14 @@ test('a second capture sees the residual after compensation; 44.1 kHz microphone
 });
 
 test('a missing speaker is not reported at the lag of its much louder neighbor', () => {
-  const lags = estimateMusicOffsets(ref, mixed([14, 92, 48], [0.9, 0, 0.35], 0), 3);
+  let diagnostic;
+  const lags = estimateMusicOffsets(ref, mixed([14, 92, 48], [0.9, 0, 0.35], 0), 3, d => { diagnostic = d; });
   assert.ok(lags[0] && lags[2]); assert.equal(lags[1], null);
+  assert.equal(diagnostic.slots[1].outcome, 'insufficient_bands');
+  assert.equal(diagnostic.slots[0].outcome, 'matched');
+  assert.equal(diagnostic.slots[0].windows.length, 2);
+  assert.ok(diagnostic.slots[0].windows.every(w => w.accepted && w.lagMs !== null && w.runnerLagMs !== null));
+  assert.ok(diagnostic.mic.rmsDbFS > -60 && diagnostic.mic.durationMs === 4000);
 });
 
 test('silence, band-limited or repeating music and unrelated recordings give no reliable match', () => {

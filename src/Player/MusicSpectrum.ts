@@ -2,6 +2,18 @@ import { fft, nextPow2 } from "./AcousticSync";
 
 export interface MusicPcm { samples: Float32Array; sampleRate: number }
 export interface MusicArrival { slot: number; lagMs: number; confidence: number }
+interface CaptureLevel { sampleRate: number; durationMs: number; rmsDbFS: number }
+interface BandEvidence { hz: number; refPsdDb: number; micPsdDb: number; relativeGuardDb: number; usable: boolean }
+interface WindowEvidence {
+  startMs: number; bands: BandEvidence[]; lagMs: number | null; runnerLagMs: number | null;
+  prominence: number | null; strength: number | null; accepted: boolean;
+}
+export interface MusicMatchDiagnostics {
+  reference: CaptureLevel; mic: CaptureLevel;
+  slots: { slot: number; windows: WindowEvidence[]; differenceMs: number | null;
+    outcome: 'invalid_capture' | 'insufficient_bands' | 'weak_peak' | 'inconsistent_lag' | 'matched' }[];
+}
+
 export interface MusicMarker {
   input: AudioNode;
   output: AudioNode;
@@ -159,11 +171,25 @@ function spectrum(data: Float32Array, offset: number, length: number, n: number,
 /** Align two disjoint snippets of microphone audio against the SAME unmarked
  * music. lag = microphone index minus matching reference index. Subtracting
  * two lags cancels arbitrary recorder start times and common FIR latency. */
-export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: number): Array<MusicArrival | null> {
+export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: number,
+  report?: (diagnostics: MusicMatchDiagnostics) => void): Array<MusicArrival | null> {
   if (!validCount(count)) throw new Error("music_marker_unsupported");
+  // Diagnostics contain only scalar levels and timings. No waveform, spectral bins or track ID.
+  const db = (power: number) => Math.round(10 * Math.log10(Math.max(1e-18, power)) * 10) / 10;
+  const level = (pcm: MusicPcm): CaptureLevel => {
+    let sum = 0;
+    for (const x of pcm.samples) sum += x * x;
+    return { sampleRate: pcm.sampleRate, durationMs: Math.round(1000 * pcm.samples.length / pcm.sampleRate),
+      rmsDbFS: db(sum / Math.max(pcm.samples.length, 1)) };
+  };
+  const diagnostic: MusicMatchDiagnostics | null = report ? { reference: level(reference), mic: level(mic),
+    slots: Array.from({length: count}, (_, slot) => ({slot, windows: [], differenceMs: null, outcome: 'invalid_capture'})) } : null;
   const missing = Array<null>(count).fill(null);
   for (const pcm of [reference, mic]) if (!Number.isFinite(pcm.sampleRate) || pcm.sampleRate < minSampleRate ||
-    pcm.samples.length < pcm.sampleRate * 1.5 || pcm.samples.length > pcm.sampleRate * 12) return missing;
+    pcm.samples.length < pcm.sampleRate * 1.5 || pcm.samples.length > pcm.sampleRate * 12) {
+    if (diagnostic) report!(diagnostic);
+    return missing;
+  }
   const ref = resample(reference), heard = resample(mic);
   const n = nextPow2(ref.length), portion = Math.round(0.65 * analysisRate);
   const r = spectrum(ref, 0, ref.length, n, analysisRate * 0.02);
@@ -181,6 +207,9 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
     };
     for (let slot = 0; slot < count; slot++) {
       re.fill(0); im.fill(0);
+      const window: WindowEvidence | null = diagnostic ? { startMs: 1000 * start / analysisRate,
+        bands: [], lagMs: null, runnerLagMs: null, prominence: null, strength: null, accepted: false } : null;
+      if (window) diagnostic!.slots[slot].windows.push(window);
       let bands = 0;
       for (let b = slot; b < centers.length; b += count) {
         const bin = (hz: number) => Math.round(hz * n / analysisRate);
@@ -190,7 +219,10 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
         const rg = bandPower(r, guardLo, guardHi), mg = bandPower(m, guardLo, guardHi);
         // Spectral power / number of real samples approximates PSD. Require
         // finite useful energy and a passband gain above 3% of the guard gain.
-        if (!(rp > 1e-10 * ref.length && mp > 1e-11 * portion && mp * rg > 0.0009 * mg * rp)) continue;
+        const usable = rp > 1e-10 * ref.length && mp > 1e-11 * portion && mp * rg > 0.0009 * mg * rp;
+        if (window) window.bands.push({hz: c, refPsdDb: db(rp / ref.length), micPsdDb: db(mp / portion),
+          relativeGuardDb: db(mp * rg / Math.max(1e-30, mg * rp)), usable});
+        if (!usable) continue;
         bands++;
         const floor = 0.15 * Math.sqrt(rp * mp);
         for (let k = lo; k <= hi; k++) {
@@ -211,21 +243,33 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
         total += power;
         if (power > peak) { peak = power; best = j; }
       }
-      let runner = 0;
+      let runner = 0, runnerAt = 0;
       for (let j = 0; j <= last; j++) if (Math.abs(j - best) > 0.012 * analysisRate) {
-        runner = Math.max(runner, re[j] ** 2 + im[j] ** 2);
+        const power = re[j] ** 2 + im[j] ** 2;
+        if (power > runner) { runner = power; runnerAt = j; }
       }
       const prominence = Math.sqrt(peak / Math.max(runner, 1e-30));
       const strength = Math.sqrt(peak / Math.max(total / (last + 1), 1e-30));
-      if (prominence >= 1.45 && strength >= 7) candidates[slot].push({slot,
-        lagMs: (start - best) * 1000 / analysisRate,
+      const lagMs = (start - best) * 1000 / analysisRate;
+      const accepted = prominence >= 1.45 && strength >= 7;
+      if (window) Object.assign(window, {lagMs, runnerLagMs: (start - runnerAt) * 1000 / analysisRate, prominence, strength, accepted});
+      if (accepted) candidates[slot].push({slot,
+        lagMs,
         confidence: Math.min(1, prominence / 3, strength / 14),
       });
     }
   }
-  return candidates.map(pair => {
+  const result = candidates.map((pair, slot) => {
+    if (diagnostic) {
+      const s = diagnostic.slots[slot], [a, b] = s.windows;
+      if (a.lagMs !== null && b.lagMs !== null) s.differenceMs = Math.abs(a.lagMs - b.lagMs);
+      s.outcome = s.differenceMs === null ? 'insufficient_bands' : pair.length < 2 ? 'weak_peak' :
+        s.differenceMs > 3 ? 'inconsistent_lag' : 'matched';
+    }
     if (pair.length !== 2 || Math.abs(pair[0].lagMs - pair[1].lagMs) > 3) return null;
     return {slot: pair[0].slot, lagMs: (pair[0].lagMs + pair[1].lagMs) / 2,
       confidence: Math.min(pair[0].confidence, pair[1].confidence)};
   });
+  if (diagnostic) report!(diagnostic);
+  return result;
 }
