@@ -92,6 +92,14 @@ test('four unequal speakers matched to one arbitrarily cropped reference through
   checkLags(estimateMusicOffsets(ref, mic, 4), delays, 1);
 });
 
+test('an uncorrelated start to the acquisition can be discarded when two disjoint later sections agree', () => {
+  const delays = [47, 112];
+  const mic = mixed(delays, [0.7, 0.35]);
+  const rand = random(719);
+  for (let i = 0; i < 1.5 * rate; i++) mic.samples[i] = rand() * 0.1 - 0.05;
+  checkLags(estimateMusicOffsets(ref, mic, 2), delays, 1);
+});
+
 test('a second capture sees the residual after compensation; 44.1 kHz microphone, 48 kHz reference', () => {
   const delays = [91, 92.5], mic = mixed(delays, [0.9, 0.25]);
   const samples = Float32Array.from({length: 44100 * 4}, (_, i) => {

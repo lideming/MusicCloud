@@ -149,7 +149,7 @@ function makeTrack(
   };
 }
 
-function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesProvider, getUserMedia, matches, lockedAudio } = {}) {
+function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesProvider, getUserMedia, matches, lockedAudio, permission = { state: "granted" } } = {}) {
   const sockets = [];
   const toasts = [];
   const scheduledTimeouts = [];
@@ -354,6 +354,9 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     if (entry) entry.cancelled = true;
   }
 
+  const document = new EventTarget();
+  document.createElement = () => audio;
+  document.hidden = false;
   const context = vm.createContext({
     console: { info() {}, debug() {}, warn() {}, error() {} },
     Date: CustomDate,
@@ -361,6 +364,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     AudioContext: MockAudioContext,
     AudioWorkletNode: class { port = { close() {}, postMessage() {} }; disconnect() {} },
     navigator: {
+      permissions: { query: async () => permission },
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
       mediaDevices: {
         getUserMedia: getUserMedia || (async () => ({
@@ -379,7 +383,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
       location: { protocol: "https:", host: "music.example.com", pathname: "/", href: "https://music.example.com/" },
       addEventListener() {},
     },
-    document: { createElement: () => audio },
+    document,
     localStorage: {
       getItem: (k) => storage.get(k) ?? null,
       setItem: (k, v) => storage.set(k, v),
@@ -489,6 +493,7 @@ function createHarness({ nowRef, audioTimeRef, sampleRate = 48000, micSamplesPro
     listenTogether: ltMod.listenTogether,
     parseRoomId: ltMod.parseRoomId,
     estimateLtPosition: ltMod.estimateLtPosition,
+    document,
     audio,
     sockets,
     toasts,
@@ -913,6 +918,18 @@ test("a permission grant after leaving never starts calibration or retains a tra
   assert.equal(h.command("lt.musicStart"), undefined);
 });
 
+test("a buffering participant waits until the requested song actually plays before acknowledging readiness", async () => {
+  const h = await calibrationRoom({getUserMedia: async () => { throw Error('participant opened mic'); }});
+  h.playerCore.state = "stalled";
+  h.event("lt-music-prepare", {calibrationId: "buffering", round: 1, revision: 3, clients: ["b", "a"]});
+  await flush();
+  assert.equal(h.command("lt.musicReady"), undefined);
+  assert.equal(h.command("lt.musicCancel"), undefined);
+  h.playerCore.state = "playing";
+  await flush();
+  assert.equal(h.command("lt.musicReady").calibrationId, "buffering");
+});
+
 test("remote participants never request a microphone; membership change cancels a trial", async () => {
   let prompts = 0;
   const h = await calibrationRoom({
@@ -936,6 +953,44 @@ test("remote participants never request a microphone; membership change cancels 
   h.event("lt-room-updated", { room: { ...h.room, members: [h.room.members[0]] } });
   assert.equal(h.listenTogether.isCalibrating, false);
   assert.equal(h.playerFX.syncDelayMs, 0);
+});
+
+test("automatic calibration releases the permission probe, waits for playback and retries a weak passage only while enabled", async () => {
+  const h = await calibrationRoom({});
+  const l = h.listenTogether;
+  h.playerCore.state = "paused";
+  await l.setAutomaticCalibration(true);
+  assert.equal(l.automaticCalibration, true);
+  assert.equal(h.getMicStoppedCount(), 1);
+  assert.equal(h.command("lt.musicStart"), undefined);
+  h.playerCore.state = "playing";
+  const next = () => h.scheduledTimeouts.filter(t => !t.ran && !t.cancelled);
+  const settle = next().find(t => t.delay === 2500);
+  assert.ok(settle); settle.ran = true; settle.fn(); await flush();
+  const request = h.command("lt.musicStart"); h.answer(request);
+  await h.prepare(request.calibrationId, 1);
+  h.result(request.calibrationId, "insufficient_detections", h.room);
+  assert.equal(h.getMicStoppedCount(), 2);
+  const retry = next().find(t => t.delay === 25000);
+  assert.ok(retry);
+  await l.setAutomaticCalibration(false);
+  assert.equal(retry.cancelled, true);
+  retry.fn(); await flush(); // even a queued callback cannot acquire the mic after switch-off
+  assert.equal(h.ws.sent.filter(q => q.cmd === "lt.musicStart").length, 1);
+  assert.equal(l.automaticCalibration, false);
+});
+
+test("automatic calibration does not prompt again on a timer after a microphone grant is revoked", async () => {
+  const h = await calibrationRoom({permission: {state: "prompt"}});
+  h.playerCore.state = "paused";
+  await h.listenTogether.setAutomaticCalibration(true);
+  h.playerCore.state = "playing";
+  const timer = h.scheduledTimeouts.find(t => !t.cancelled && t.delay === 2500);
+  assert.ok(timer); timer.fn(); await flush();
+  assert.equal(h.listenTogether.automaticCalibration, false);
+  assert.equal(h.listenTogether.calibrationStatus.error, "mic_reauthorize");
+  assert.equal(h.getMicStoppedCount(), 1);
+  assert.equal(h.command("lt.musicStart"), undefined);
 });
 
 test("an unactivated remote WebAudio context does not take over the playing media element", async () => {

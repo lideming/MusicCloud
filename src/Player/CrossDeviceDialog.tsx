@@ -18,6 +18,8 @@ import { api } from "../API/Api";
 import { msgcli, ClientInfo } from "../API/MessageClient";
 import { playerCore } from "./PlayerCore";
 import { crossDevice, estimatePosition } from "./CrossDevice";
+import { listenTogether } from "./ListenTogether";
+import { playerFX } from "./PlayerFX";
 import svgPlay from "../../resources/play.svg";
 import svgPause from "../../resources/pause.svg";
 import svgPrev from "../../resources/prev.svg";
@@ -81,6 +83,7 @@ export class CrossDeviceDialog extends Dialog {
     this.width = "460px";
     this.toggleClass("cross-device-dialog", true);
     this._btnSaveName.toggleClass("btn-primary", true);
+    const speaker = new Ref<HTMLSelectElement>();
 
     this.addContent(
       <div class="cd-section cd-current-device">
@@ -105,6 +108,14 @@ export class CrossDeviceDialog extends Dialog {
           <span ref={this._refCurrentTrack} class="cd-current-track"></span>
           <span ref={this._refCurrentStatus} class="cd-status-badge"></span>
         </div>
+        <label class="cd-speaker-channel" hidden={playerFX.isNativeAudioBypass}>
+          <span>{() => I`Speaker output`}</span>{" "}
+          <select ref={speaker}>
+            <option value="stereo">{() => I`Stereo`}</option>
+            <option value="left">{() => I`Left channel`}</option>
+            <option value="right">{() => I`Right channel`}</option>
+          </select>
+        </label>
       </div>,
     );
 
@@ -115,6 +126,11 @@ export class CrossDeviceDialog extends Dialog {
       </div>,
     );
 
+    speaker.value!.value = playerFX.speakerChannel;
+    speaker.value!.addEventListener("change", () => {
+      const value = speaker.value!.value;
+      if (value === "left" || value === "right" || value === "stereo") playerFX.setSpeakerChannel(value);
+    });
     this._compositionWatcher = new TextCompositionWatcher(
       this._refRenameInput.value!,
     );
@@ -143,6 +159,7 @@ export class CrossDeviceDialog extends Dialog {
 
   private handleShown() {
     crossDevice.onClientsChanged.add(this._onClientsChangedCb);
+    listenTogether.onRoomChanged.add(this._onClientsChangedCb);
     crossDevice.onDeviceNameChanged.add(this._onDeviceNameChangedCb);
     playerCore.onTrackChanged.add(this._onPlayerChangedCb);
     playerCore.onStateChanged.add(this._onPlayerChangedCb);
@@ -163,6 +180,7 @@ export class CrossDeviceDialog extends Dialog {
       this._tickTimer = null;
     }
     crossDevice.onClientsChanged.remove(this._onClientsChangedCb);
+    listenTogether.onRoomChanged.remove(this._onClientsChangedCb);
     crossDevice.onDeviceNameChanged.remove(this._onDeviceNameChangedCb);
     playerCore.onTrackChanged.remove(this._onPlayerChangedCb);
     playerCore.onStateChanged.remove(this._onPlayerChangedCb);
@@ -286,6 +304,7 @@ export class CrossDeviceDialog extends Dialog {
 class RemoteDeviceCard extends View {
   client: ClientInfo;
   private _hasLocalTrack: boolean;
+  private _connecting = false;
   private _isSeeking = false;
   private _seekPreviewSec = 0;
   private _isAdjustingVolume = false;
@@ -325,10 +344,34 @@ class RemoteDeviceCard extends View {
     },
   });
 
+  private _btnTogether: ButtonView;
+
+  private async handleTogether() {
+    if (this._connecting) return;
+    if (crossDevice.isInSameRoom(this.client.id)) {
+      listenTogether.openUI();
+      return;
+    }
+    this._connecting = true;
+    this._btnTogether.updateWith({ disabled: true });
+    try {
+      await crossDevice.listenWith(this.client);
+    } finally {
+      this._connecting = false;
+      this._btnTogether.updateWith({ disabled: false });
+    }
+  }
+
   constructor(client: ClientInfo, hasLocalTrack: boolean) {
     super();
     this.client = client;
     this._hasLocalTrack = hasLocalTrack;
+    this._btnTogether = new ButtonView({
+      type: "inline",
+      text: () => this._connecting ? I`Connecting...` :
+        crossDevice.isInSameRoom(this.client.id) ? I`In this room` : I`Listen Together`,
+      onActive: () => this.handleTogether(),
+    });
     this.ensureDom();
     this.updateClient(client, hasLocalTrack);
   }
@@ -398,6 +441,7 @@ class RemoteDeviceCard extends View {
         <div class="cd-handoff-row">
           {this._btnPull}
           {this._btnPush}
+          {this._btnTogether}
         </div>
       </div>
     );
@@ -555,6 +599,7 @@ class RemoteDeviceCard extends View {
       this._lastSentVolume = pct / 100;
     }
 
+    this._btnTogether.updateDom();
     this._btnPull.updateWith({ disabled: !hasTrack });
     this._btnPush.updateWith({ disabled: !hasLocalTrack });
 

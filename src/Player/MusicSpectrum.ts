@@ -199,8 +199,7 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
   const portion = Math.min(Math.round(1.5 * analysisRate), Math.floor(0.375 * Math.min(ref.length, heard.length)));
   const r = spectrum(ref, 0, ref.length, n, analysisRate * 0.02);
   const candidates: { lagMs: number; prominence: number; strength: number }[][] = Array.from({length: count}, () => []);
-  for (const fraction of [0.08, 0.92]) {
-    const start = Math.floor((heard.length - portion) * fraction);
+  function measureWindow(start: number, portion: number, alreadyMatched?: Array<MusicArrival | null>) {
     const m = spectrum(heard, start, portion, n, portion / 5);
     const re = new Float64Array(n), im = new Float64Array(n);
     // Adjacent unmarked treble gives a local measure of playback level. A
@@ -211,6 +210,7 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
       return power / (hi - lo + 1);
     };
     for (let slot = 0; slot < count; slot++) {
+      if (alreadyMatched?.[slot]) continue;
       re.fill(0); im.fill(0);
       const window: WindowEvidence | null = diagnostic ? { startMs: 1000 * start / analysisRate,
         bands: [], lagMs: null, runnerLagMs: null, prominence: null, strength: null, accepted: false } : null;
@@ -261,7 +261,12 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
       candidates[slot].push({lagMs, prominence, strength});
     }
   }
-  const result = candidates.map((pair, slot) => {
+  // Start with the two long ends. If a transient, reflection or capture glitch
+  // obscures one end, the unused middle provides a third independent observation.
+  const head = 0, tail = heard.length - portion;
+  measureWindow(head, portion);
+  measureWindow(tail, portion);
+  const match = (pair: typeof candidates[number], slot: number): MusicArrival | null => {
     const s = diagnostic?.slots[slot];
     if (pair.length !== 2) { if (s) s.outcome = 'insufficient_bands'; return null; }
     const [a, b] = pair, delta = Math.abs(a.lagMs - b.lagMs);
@@ -280,7 +285,23 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
     if (s) s.outcome = 'matched';
     return {slot, lagMs: (a.lagMs + b.lagMs) / 2,
       confidence: Math.min(1, (standalone ? Math.min(a.prominence, b.prominence) : joint) / 3, strength / 14)};
-  });
+  };
+  const result = candidates.map(match);
+  const gap = tail - portion;
+  if (result.some(x => !x) && gap >= 0.7 * analysisRate) {
+    const original = candidates.map(pair => pair.slice());
+    for (const pair of candidates) pair.length = 0;
+    measureWindow(portion, gap, result);
+    for (let slot = 0; slot < count; slot++) {
+      if (result[slot] || !candidates[slot].length) continue;
+      const middle = candidates[slot][0];
+      // Accept only an independent corroboration with the same thresholds.
+      for (const other of original[slot].reverse()) {
+        const found = match([middle, other], slot);
+        if (found) { result[slot] = found; break; }
+      }
+    }
+  }
   if (diagnostic) report!(diagnostic);
   return result;
 }

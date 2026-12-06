@@ -52,6 +52,7 @@ export const playerCore = new (class PlayerCore {
     loopMode: "list-loop" as PlayingLoopMode,
     volume: 1,
     preferBitrate: 256,
+    speakerChannel: "stereo" as import("./SpeakerChannel").SpeakerChannel,
     loudnessNormalization: true,
   });
   get loopMode() {
@@ -525,10 +526,10 @@ export const playerCore = new (class PlayerCore {
     if (!this.track) return { ok: false, error: "no_track" };
     try {
       // Keep WebAudio activation in the user's gesture, before any await.
-      if (this.volumeByGainNode && !playerFX.webAudioInited) {
-        playerFX.initWebAudio();
+      if (this.volumeByGainNode || (!playerFX.isNativeAudioBypass && (this.siPlayer.data.speakerChannel === "left" || this.siPlayer.data.speakerChannel === "right"))) {
+        if (!playerFX.webAudioInited) playerFX.initWebAudio();
+        playerFX.resumeWebAudio();
       }
-      if (this.volumeByGainNode) playerFX.resumeWebAudio();
       await this.ensureLoaded();
       if (ct.cancelled || playRequest !== this._playRequest || !this.track) {
         return { ok: false, error: "cancelled" };

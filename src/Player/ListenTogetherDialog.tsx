@@ -11,7 +11,6 @@ import {
 import { I } from "../I18n/I18n";
 import { msgcli } from "../API/MessageClient";
 import { user } from "../API/User";
-import { playerCore } from "./PlayerCore";
 import {
   listenTogether,
   LtMemberInfo,
@@ -82,11 +81,7 @@ export class ListenTogetherDialog extends Dialog {
     type: "inline",
     onActive: () => void this.handleToggleControlMode(),
   });
-  private _btnCalibrate = new ButtonView({
-    text: () => I`Start acoustic calibration`,
-    type: "inline",
-    onActive: () => listenTogether.isCalibrating ? listenTogether.cancelAcousticCalibration() : void listenTogether.startAcousticCalibration(),
-  });
+  private _refAuto = new Ref<HTMLInputElement>();
   private _btnResetCalibrate = new ButtonView({
     text: () => I`Reset calibration`,
     type: "inline",
@@ -94,12 +89,6 @@ export class ListenTogetherDialog extends Dialog {
   });
 
   private _onChangedCb = () => this.renderAll();
-  private updateCalibrationButton = () => {
-    this._btnCalibrate.updateWith({
-      text: listenTogether.isCalibrating ? I`Cancel` : I`Start acoustic calibration`,
-      disabled: !listenTogether.isCalibrating && !listenTogether.canStartAcousticCalibration,
-    });
-  };
 
   constructor() {
     super();
@@ -107,7 +96,6 @@ export class ListenTogetherDialog extends Dialog {
     this.toggleClass("listen-together-dialog", true);
 
     this._btnCreate.toggleClass("btn-primary", true);
-    this._btnCalibrate.toggleClass("btn-primary", true);
     this._btnLeave.toggleClass("btn-danger", true);
 
     this.addContent(
@@ -177,12 +165,15 @@ export class ListenTogetherDialog extends Dialog {
           <div class="lt-section-label">{() => I`Physical sync`}</div>
           <div class="lt-hint">
             {() =>
-              I`Play the same song on 2–4 devices in the room. Place the microphone where you listen.`
+              I`Turn this on on one device near your listening position. Its microphone measures while 2–4 devices play the same song.`
             }
           </div>
           <div ref={this._refCalibStatus} class="lt-calib-status" hidden></div>
           <div class="lt-calib-actions">
-            {this._btnCalibrate}
+            <label>
+              <input ref={this._refAuto} type="checkbox" />
+              {() => I`Automatic calibration on this device`}
+            </label>
             {this._btnResetCalibrate}
           </div>
           <div ref={this._refTrimRow} class="lt-trim-row" hidden>
@@ -215,6 +206,8 @@ export class ListenTogetherDialog extends Dialog {
       }
     });
 
+    const auto = this._refAuto.value!;
+    auto.addEventListener("change", () => void listenTogether.setAutomaticCalibration(auto.checked));
     const trimSlider = this._refTrimSlider.value!;
     trimSlider.addEventListener("input", () => {
       const val = Number(trimSlider.value);
@@ -237,10 +230,6 @@ export class ListenTogetherDialog extends Dialog {
   private handleShown() {
     listenTogether.onRoomChanged.add(this._onChangedCb);
     listenTogether.onCalibrationChanged.add(this._onChangedCb);
-    playerCore.onStateChanged.add(this.updateCalibrationButton);
-    playerCore.onTrackChanged.add(this.updateCalibrationButton);
-    playerCore.audio.addEventListener("seeking", this.updateCalibrationButton);
-    playerCore.audio.addEventListener("seeked", this.updateCalibrationButton);
     if (
       listenTogether.pendingJoinRoomId &&
       this._refJoinInput.value &&
@@ -255,10 +244,6 @@ export class ListenTogetherDialog extends Dialog {
   private handleClosed() {
     listenTogether.onRoomChanged.remove(this._onChangedCb);
     listenTogether.onCalibrationChanged.remove(this._onChangedCb);
-    playerCore.onStateChanged.remove(this.updateCalibrationButton);
-    playerCore.onTrackChanged.remove(this.updateCalibrationButton);
-    playerCore.audio.removeEventListener("seeking", this.updateCalibrationButton);
-    playerCore.audio.removeEventListener("seeked", this.updateCalibrationButton);
   }
 
   private setLobbyError(text: string) {
@@ -354,7 +339,16 @@ export class ListenTogetherDialog extends Dialog {
       }
       case "error": {
         let msg: string;
+        if (listenTogether.automaticCalibration) {
+          if (["insufficient_detections", "verification_failed", "delay_out_of_range", "calibration_timeout"].includes(status.error ?? ""))
+            return { text: I`Waiting for another passage before measuring again.`, isError: false };
+          if (["calibration_interrupted", "calibration_busy", "playback_changed"].includes(status.error ?? ""))
+            return { text: I`Waiting for stable playback on 2–4 devices.`, isError: false };
+        }
         switch (status.error) {
+          case "mic_reauthorize":
+            msg = I`Microphone access is needed again. Turn automatic calibration on while music is playing.`;
+            break;
           case "mic_denied":
             msg = I`Microphone permission denied.`;
             break;
@@ -386,7 +380,7 @@ export class ListenTogetherDialog extends Dialog {
         return { text: msg, isError: true };
       }
       default:
-        return { text: "", isError: false };
+        return { text: listenTogether.automaticCalibration ? I`Waiting for stable playback on 2–4 devices.` : "", isError: false };
     }
   }
 
@@ -459,7 +453,7 @@ export class ListenTogetherDialog extends Dialog {
       this._refCalibStatus.value.classList.toggle("is-error", status.isError);
     }
 
-    this.updateCalibrationButton();
+    this._refAuto.value!.checked = listenTogether.automaticCalibration;
     this._btnResetCalibrate.hidden = !calibrated;
     this._btnResetCalibrate.updateWith({
       disabled: listenTogether.isCalibrating,

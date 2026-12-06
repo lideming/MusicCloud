@@ -80,7 +80,7 @@ function init() {
   nowPlaying.init();
   listenTogether.init();
   initListenTogetherUI();
-  crossDevice.init();
+  crossDevice.init(listenTogether);
   initCrossDeviceUI();
   comments.init();
   listIndex.init();

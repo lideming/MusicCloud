@@ -12,6 +12,7 @@ import {
   PlayingStateTrackInfo,
 } from "../API/MessageClient";
 import { playerCore, PlayResult } from "./PlayerCore";
+import type { listenTogether } from "./ListenTogether";
 import { user } from "../API/User";
 import { api } from "../API/Api";
 import { Api } from "../API/apidef";
@@ -27,6 +28,7 @@ export type { ClientInfo, ClientPlayingState, RemoteCommand };
 export interface CommandResult {
   ok: boolean;
   error?: string;
+  roomId?: string;
 }
 
 const MAX_DEVICE_NAME_LEN = 64;
@@ -101,6 +103,8 @@ export const crossDevice = new (class CrossDevice {
   onDeviceNameChanged = new Callbacks<Action>();
 
   private _inited = false;
+  private _listening!: typeof listenTogether;
+  private _creatingRoom: Promise<CommandResult> | null = null;
   private _stateReportQueued = false;
   private _stateReportSeq = 0;
   private _volumeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -139,9 +143,10 @@ export const crossDevice = new (class CrossDevice {
     this._openDialogHandler?.(ev);
   }
 
-  init() {
+  init(listening: typeof listenTogether) {
     if (this._inited) return;
     this._inited = true;
+    this._listening = listening;
 
     msgcli.setClientName(this.deviceName);
 
@@ -435,6 +440,10 @@ export const crossDevice = new (class CrossDevice {
 
   private async executeCommand(cmd: RemoteCommand): Promise<CommandResult> {
     switch (cmd.action) {
+      case "joinRoom":
+        return this.joinDeviceRoom(cmd.roomId);
+      case "inviteToRoom":
+        return this.getOrCreateDeviceRoom();
       case "play": {
         if (!playerCore.track) return { ok: false, error: "no_track" };
         const res = await playerCore.playWithResult();
@@ -548,16 +557,14 @@ export const crossDevice = new (class CrossDevice {
   ) {
     if (!msgcli.connected || msgcli.loginState !== "done") return;
     try {
-      const query: any = {
+      msgcli.sendQuery({
         cmd: "clientCommandResult",
         targetClientId,
         commandId,
         ok: result.ok,
-      };
-      if (!result.ok && result.error) {
-        query.error = result.error;
-      }
-      msgcli.sendQuery(query, null);
+        error: result.ok ? undefined : result.error,
+        roomId: result.ok ? result.roomId : undefined,
+      }, null);
     } catch (err) {
       console.warn("[CrossDevice] failed to send clientCommandResult", err);
     }
@@ -565,12 +572,13 @@ export const crossDevice = new (class CrossDevice {
 
   private handleCommandResult(ev: ClientCommandResultEvent) {
     if (!ev || !ev.commandId) return;
-    if (this._pendingCommands.has(ev.commandId)) {
-      this.finishPending(ev.commandId, {
-        ok: Boolean(ev.ok),
-        error: ev.ok ? undefined : ev.error || "failed",
-      });
-    }
+    const pending = this._pendingCommands.get(ev.commandId);
+    if (!pending || pending.targetClientId !== ev.fromClientId) return;
+    this.finishPending(ev.commandId, {
+      ok: Boolean(ev.ok),
+      error: ev.ok ? undefined : ev.error || "failed",
+      roomId: ev.ok ? ev.roomId : undefined,
+    });
   }
 
   private finishPending(commandId: string, res: CommandResult) {
@@ -595,6 +603,15 @@ export const crossDevice = new (class CrossDevice {
         msg = targetName
           ? I`Playback paused on "${targetName}". Tap Play on that device to start.`
           : I`Playback paused on target device. Tap Play on that device to start.`;
+        break;
+      case "already_in_room":
+        msg = I`Leave the other room before connecting these devices.`;
+        break;
+      case "together_unsupported":
+        msg = I`Update MusicCloud to use Listen Together on these devices.`;
+        break;
+      case "room_not_found":
+        msg = I`Room not found.`;
         break;
       case "client_not_found":
       case "client_disconnected":
@@ -645,13 +662,12 @@ export const crossDevice = new (class CrossDevice {
       });
     });
 
-    try {
-      const ans = await msgcli.sendQueryAsync({
-        cmd: "clientCommand",
-        targetClientId: clientId,
-        commandId,
-        command,
-      });
+    msgcli.sendQueryAsync({
+      cmd: "clientCommand",
+      targetClientId: clientId,
+      commandId,
+      command,
+    }).then(ans => {
       if (ans.resp !== "ok") {
         this.finishPending(activeCmdId, {
           ok: false,
@@ -665,18 +681,72 @@ export const crossDevice = new (class CrossDevice {
           this._pendingCommands.set(activeCmdId, entry);
         }
       }
-    } catch (err) {
+    }).catch(err => {
       this.finishPending(activeCmdId, {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       });
-    }
+    });
 
     const result = await resultPromise;
     if (!result.ok && !options?.silent) {
       this.showCommandErrorToast(clientId, result.error);
     }
     return result;
+  }
+
+  private async getOrCreateDeviceRoom(): Promise<CommandResult> {
+    if (!msgcli.connected || msgcli.loginState !== "done") return { ok: false, error: "not_connected" };
+    const room = this._listening.room;
+    if (room) return { ok: true, roomId: room.roomId };
+    // Two device cards may be selected before the create response arrives.
+    if (this._creatingRoom) return this._creatingRoom;
+    this._creatingRoom = this._listening.createRoom("host").then(res => ({
+      ok: res.ok, roomId: res.room?.roomId, error: res.error,
+    }));
+    try {
+      return await this._creatingRoom;
+    } finally {
+      this._creatingRoom = null;
+    }
+  }
+
+  private async joinDeviceRoom(roomId?: string): Promise<CommandResult> {
+    if (typeof roomId !== "string" || !roomId.trim()) return { ok: false, error: "bad_arg" };
+    const { ok, error } = await this._listening.joinRoom(roomId, true);
+    return { ok, error };
+  }
+
+  isInSameRoom(clientId: string): boolean {
+    return Boolean(this._listening.room?.members.some(m => m.clientId === clientId));
+  }
+
+  async listenWith(client: ClientInfo): Promise<boolean> {
+    if (this.isInSameRoom(client.id)) return true;
+    let result: CommandResult;
+    try {
+      if (!this._listening.room && !playerCore.isPlaying && client.playing?.trackid &&
+          (!client.playing.paused || !playerCore.track?.id)) {
+        // Keep the selected device's track and position; join its room here.
+        const invite = await this.sendCommand(client.id, { action: "inviteToRoom" }, { silent: true });
+        result = invite.ok ? await this.joinDeviceRoom(invite.roomId) : invite;
+      } else {
+        const host = await this.getOrCreateDeviceRoom();
+        result = host.ok
+          ? await this.sendCommand(client.id, { action: "joinRoom", roomId: host.roomId }, { silent: true })
+          : host;
+      }
+    } catch {
+      result = { ok: false, error: "failed" };
+    }
+    if (!result.ok) {
+      // Loading the track can take longer than the command timeout. Room membership
+      // is enough to confirm that the device joined; playback has its own status.
+      if (result.error === "timeout" && this.isInSameRoom(client.id)) return true;
+      const unsupported = ["unsupported_action", "client_unsupported", "bad_arg", "unknownCmd"].includes(result.error ?? "");
+      this.showCommandErrorToast(client.id, unsupported ? "together_unsupported" : result.error);
+    }
+    return result.ok;
   }
 
   async pullFrom(client: ClientInfo): Promise<boolean> {

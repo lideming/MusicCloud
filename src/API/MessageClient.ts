@@ -408,10 +408,13 @@ export type RemoteCommandAction =
   | "next"
   | "prev"
   | "setVolume"
-  | "loadTrack";
+  | "loadTrack"
+  | "joinRoom"
+  | "inviteToRoom";
 
 export interface RemoteCommand {
   action: RemoteCommandAction;
+  roomId?: string;
   positionSec?: number;
   volume?: number;
   listid?: number;
@@ -439,6 +442,7 @@ export interface ClientCommandResultEvent {
   fromClientName: string;
   ok: boolean;
   error?: string;
+  roomId?: string;
 }
 
 export interface PlayingStateNowPlaying {
@@ -576,6 +580,7 @@ export type Query =
       commandId: string;
       ok: boolean;
       error?: string;
+      roomId?: string;
     }
   | {
       cmd: "lt.create";
@@ -585,6 +590,7 @@ export type Query =
   | {
       cmd: "lt.join";
       roomId: string;
+      onlyIfFree?: boolean;
     }
   | {
       cmd: "lt.leave";

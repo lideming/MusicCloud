@@ -2,6 +2,7 @@ import { Dialog, Ref, Timer, View } from "../Infra/viewlib";
 import { ui } from "../Infra/UI";
 import { createMusicMarker } from "./MusicSpectrum";
 import { playerCore } from "./PlayerCore";
+import { routeSpeakerChannel, SpeakerChannel } from "./SpeakerChannel";
 
 export const playerFX = new (class PlayerFX {
   ctx: AudioContext;
@@ -11,6 +12,21 @@ export const playerFX = new (class PlayerFX {
   gainNode: GainNode;
   private _syncDelayMs = 0;
   private dry: GainNode;
+  private disconnectSpeaker: () => void;
+
+  get speakerChannel(): SpeakerChannel {
+    const value = playerCore.siPlayer.data.speakerChannel;
+    return value === "left" || value === "right" ? value : "stereo";
+  }
+  setSpeakerChannel(value: SpeakerChannel) {
+    if (this.isNativeAudioBypass || value === this.speakerChannel) return;
+    this.initWebAudio();
+    this.disconnectSpeaker();
+    this.disconnectSpeaker = routeSpeakerChannel(this.ctx, this.gainNode, this.ctx.destination, value);
+    playerCore.siPlayer.data.speakerChannel = value;
+    playerCore.siPlayer.save();
+    if (playerCore.isPlaying) this.resumeWebAudio();
+  }
 
   get webAudioInited() {
     return !!this.ctx;
@@ -45,7 +61,7 @@ export const playerFX = new (class PlayerFX {
     } else {
       this.source.connect(this.gainNode);
     }
-    this.gainNode.connect(this.ctx.destination);
+    this.disconnectSpeaker = routeSpeakerChannel(ctx, this.gainNode, ctx.destination, this.speakerChannel);
 
     // iOS background playing fix
     let lastHiddenTime = -Infinity;

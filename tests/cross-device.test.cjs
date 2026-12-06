@@ -145,6 +145,7 @@ function createHarness({ userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
   const sockets = [];
   const toasts = [];
   const scheduledTimeouts = [];
+  const micRequests = [];
   let nextTimerId = 1;
   let currentNow = nowRef ? nowRef.value : 1_700_000_000_000;
   const getNow = () => (nowRef ? nowRef.value : currentNow);
@@ -250,12 +251,12 @@ function createHarness({ userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
     console: { info() {}, debug() {}, warn() {}, error() {} },
     Date: CustomDate,
     WebSocket: TrackedWebSocket,
-    navigator: { userAgent },
+    navigator: { userAgent, mediaDevices: { getUserMedia(arg) { micRequests.push(arg); throw Error("unexpected microphone request"); } } },
     window: {
       location: { protocol: "https:", host: "music.example.com", pathname: "/" },
       addEventListener() {},
     },
-    document: { createElement: () => audio },
+    document: { createElement: () => audio, addEventListener() {} },
     localStorage: {
       getItem: (k) => storage.get(k) ?? null,
       setItem: (k, v) => storage.set(k, v),
@@ -269,6 +270,8 @@ function createHarness({ userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
     queueMicrotask,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
+    setInterval: fakeSetTimeout,
+    clearInterval: fakeClearTimeout,
   });
 
   const toastApi = {
@@ -280,6 +283,8 @@ function createHarness({ userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
   };
 
   const mocks = {
+    "./PlayerFX": { playerFX: { setSyncDelayMs() {} } },
+    "../Infra/Router": { router: { addRoute() {} } },
     "@yuuza/webfx": { ...utils, Timer },
     "../Infra/viewlib": { ...utils, Timer, Dialog: class {}, View: class {}, Toast: toastApi },
     "../I18n/I18n": {
@@ -325,6 +330,7 @@ function createHarness({ userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
     msgcli: msgMod.msgcli,
     playerCore: coreMod.playerCore,
     crossDevice: cdMod.crossDevice,
+    get listenTogether() { return load(path.join(root, "src/Player/ListenTogether.ts")).listenTogether; },
     estimatePosition: cdMod.estimatePosition,
     detectDefaultDeviceName: cdMod.detectDefaultDeviceName,
     audio,
@@ -336,6 +342,7 @@ function createHarness({ userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) 
     playlists,
     uploadsMock,
     scheduledTimeouts,
+    micRequests,
     runTimersMatching,
     getNow,
     setNow,
@@ -625,7 +632,7 @@ test("CrossDevice reports local playingState with coalescing, volume debouncing,
   const h = createHarness();
   h.userMock.state = "logged";
   h.apiMock.defaultAuth = "Bearer tok";
-  h.crossDevice.init();
+  h.crossDevice.init(h.listenTogether);
   h.msgcli.init();
 
   const ws = h.sockets[0];
@@ -706,7 +713,7 @@ test("CrossDevice executes incoming remote commands including loadTrack, playlis
   const h = createHarness();
   h.userMock.state = "logged";
   h.apiMock.defaultAuth = "Bearer tok";
-  h.crossDevice.init();
+  h.crossDevice.init(h.listenTogether);
   h.msgcli.init();
 
   const ws = h.sockets[0];
@@ -880,7 +887,7 @@ test("CrossDevice pullFrom and pushTo handle live handoff, remote pause, and sen
   const h = createHarness({ nowRef });
   h.userMock.state = "logged";
   h.apiMock.defaultAuth = "Bearer tok";
-  h.crossDevice.init();
+  h.crossDevice.init(h.listenTogether);
   h.msgcli.init();
 
   const ws = h.sockets[0];
@@ -1033,4 +1040,134 @@ test("CrossDevice pullFrom and pushTo handle live handoff, remote pause, and sen
   await renamePromise;
   assert.equal(h.crossDevice.deviceName.length, 64);
   assert.equal(JSON.parse(h.storage.get("mcloud-device")).name.length, 64);
+});
+
+async function onlineDevice(id) {
+  const h = createHarness();
+  h.userMock.state = "logged";
+  h.apiMock.defaultAuth = "Bearer tok";
+  h.listenTogether.init();
+  h.crossDevice.init(h.listenTogether);
+  h.msgcli.init();
+  const ws = h.sockets[0];
+  ws.open();
+  ws.receive({ resp: "ok", queryId: ws.sent.find(m => m.cmd === "login").queryId,
+    uid: 1, username: "alice", clientId: id, name: id, serverTime: h.getNow() });
+  await flush();
+  ws.sent.length = 0;
+  return Object.assign(h, { id, ws });
+}
+
+function emitDeviceEvent(h, event, data) {
+  h.ws.receive({ cmd: "event", event, data });
+}
+
+function relayCommand(sender, receiver, action) {
+  const request = sender.ws.sent.find(m => m.cmd === "clientCommand" && m.command.action === action);
+  assert.equal(request.targetClientId, receiver.id);
+  sender.ws.receive({ resp: "ok", queryId: request.queryId, commandId: request.commandId });
+  emitDeviceEvent(receiver, "client-command", { ...request, fromClientId: sender.id });
+  return request;
+}
+
+function relayResult(receiver, sender, request) {
+  const result = receiver.ws.sent.find(m => m.cmd === "clientCommandResult" && m.commandId === request.commandId);
+  assert.equal(result.targetClientId, sender.id);
+  emitDeviceEvent(sender, "client-command-result", { ...result, fromClientId: receiver.id });
+  return result;
+}
+
+function answerCreate(host) {
+  const create = host.ws.sent.find(m => m.cmd === "lt.create");
+  assert.equal(create.controlMode, "host");
+  const initial = create.initialState;
+  const room = {
+    roomId: "ROOM42", hostClientId: host.id, controlMode: "host",
+    members: [{ clientId: host.id, isHost: true, syncDelayMs: 0 }], calibratedAt: null,
+    state: initial ? { ...initial.nowPlaying, paused: initial.paused, positionSec: initial.positionSec,
+      playbackRate: initial.playbackRate, length: initial.trackInfo.length,
+      revision: 1, anchorServerTime: host.getNow(), updatedByClientId: host.id } : null,
+  };
+  host.ws.receive({ resp: "ok", queryId: create.queryId, room });
+  return room;
+}
+
+for (const reverse of [false, true]) {
+  test(`Device list joins ${reverse ? "the selected device's" : "the local device's"} playback without handing off`, async () => {
+    const host = await onlineDevice("host");
+    const guest = await onlineDevice("guest");
+    const song = makeTrack(42);
+    await host.playerCore.loadTrackAt(song, 37, true, "click");
+    guest.uploadsMock.tracks.push(song);
+    const requester = reverse ? guest : host;
+    const selected = reverse ? { id: host.id, playing: { trackid: 42, paused: false } } : { id: guest.id, playing: null };
+    const listening = requester.crossDevice.listenWith(selected);
+    let command;
+    if (reverse) command = relayCommand(guest, host, "inviteToRoom");
+    const room = answerCreate(host);
+    assert.equal(room.state.positionSec, 37);
+    assert.equal(room.state.paused, false);
+    await flush();
+    if (reverse) {
+      // A result from a different logged-in device must not direct the requester into its room.
+      emitDeviceEvent(guest, "client-command-result", { commandId: command.commandId, ok: true, fromClientId: "other", roomId: "OTHER" });
+      await flush();
+      assert.equal(guest.ws.sent.some(m => m.cmd === "lt.join"), false);
+      assert.equal(relayResult(host, guest, command).roomId, room.roomId);
+    } else {
+      command = relayCommand(host, guest, "joinRoom");
+    }
+    await flush();
+    const join = guest.ws.sent.find(m => m.cmd === "lt.join");
+    assert.equal(join.roomId, room.roomId);
+    assert.equal(join.onlyIfFree, true);
+    room.members.push({ clientId: guest.id, isHost: false, syncDelayMs: 0 });
+    guest.ws.receive({ resp: "ok", queryId: join.queryId, room });
+    emitDeviceEvent(host, "lt-room-updated", { room });
+    await flush();
+    if (!reverse) assert.equal(relayResult(guest, host, command).ok, true);
+    assert.equal(await listening, true);
+    for (const device of [host, guest]) {
+      assert.equal(device.playerCore.track.id, 42);
+      assert.equal(device.playerCore.isPlaying, true);
+      assert.equal(device.audio.currentTime, 37);
+      assert.equal(device.micRequests.length, 0);
+    }
+    assert.equal(guest.listenTogether.canControl, false);
+    const count = requester.ws.sent.length;
+    assert.equal(await requester.crossDevice.listenWith(selected), true);
+    assert.equal(requester.ws.sent.length, count);
+
+    // Adding another device uses the existing room. A client already in a different
+    // room declines the invite; it does not leave or change playback.
+    const third = await onlineDevice("third");
+    third.listenTogether.room = { ...room, roomId: "OTHER", members: [] };
+    const adding = host.crossDevice.listenWith({ id: third.id, playing: null });
+    await flush();
+    const next = host.ws.sent.filter(m => m.cmd === "clientCommand" && m.targetClientId === third.id).at(-1);
+    emitDeviceEvent(third, "client-command", { ...next, fromClientId: host.id });
+    await flush();
+    assert.equal(relayResult(third, host, next).error, "already_in_room");
+    assert.equal(await adding, false);
+    assert.equal(third.listenTogether.room.roomId, "OTHER");
+    assert.equal(third.ws.sent.some(m => m.cmd === "lt.join"), false);
+    assert.equal(host.ws.sent.filter(m => m.cmd === "lt.create").length, 1);
+  });
+}
+
+test("Idle devices can be grouped; concurrent additions share one room and report unsupported/offline targets", async () => {
+  const h = await onlineDevice("local");
+  const one = h.crossDevice.listenWith({ id: "older", playing: null });
+  const two = h.crossDevice.listenWith({ id: "offline", playing: null });
+  assert.equal(h.ws.sent.filter(m => m.cmd === "lt.create").length, 1);
+  assert.equal(answerCreate(h).state, null);
+  await flush();
+  for (const cmd of h.ws.sent.filter(m => m.cmd === "clientCommand")) {
+    assert.deepEqual(cmd.command, { action: "joinRoom", roomId: "ROOM42" });
+    h.ws.receive({ resp: "fail", queryId: cmd.queryId, reason: cmd.targetClientId === "older" ? "bad_arg" : "client_not_found" });
+  }
+  assert.deepEqual(await Promise.all([one, two]), [false, false]);
+  assert.ok(h.toasts.some(t => /Update MusicCloud/.test(t.text)));
+  assert.ok(h.toasts.some(t => /online/.test(t.text)));
+  assert.equal(h.playerCore.track, null);
 });

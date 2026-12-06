@@ -62,12 +62,25 @@ interface MusicCalibration {
   id: string;
   revision: number;
   round: number;
+  origin: "manual" | "automatic" | "participant";
   clients: string[];
   mic: MediaStream | null;
   abort: AbortController;
   marker: Awaited<ReturnType<typeof playerFX.markMusic>> | null;
   timer?: ReturnType<typeof setTimeout>;
   settle?: ReturnType<typeof setTimeout>;
+}
+
+// A remote prepare cancels the local start timer. Stagger listeners so that the
+// first enabled member normally wins without other members even opening a mic.
+const AUTO_SETTLE_MS = 2500;
+const AUTO_MEMBER_STAGGER_MS = 800;
+const AUTO_RETRY_MS = 25000;
+interface AutoCalibration {
+  activation: AbortController;
+  ready: boolean;
+  failures: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 const DRIFT_INTERVAL_NORMAL_MS = 1000;
@@ -139,7 +152,9 @@ export const listenTogether = new (class ListenTogether {
   private _autoplayToast: Toast | null = null;
 
   private _music: MusicCalibration | null = null;
+  private _auto: AutoCalibration | null = null;
   private _lastMusicId: string | null = null;
+  private _pendingPrepare?: MusicPrepareEvent;
   // Room-position bias of this media element when the last mic verification passed.
   // Used only to keep the coarse playback controller from undoing that acoustic alignment.
   private _verifiedMediaBias = 0;
@@ -273,11 +288,21 @@ export const listenTogether = new (class ListenTogether {
         this.scheduleStatePush();
       }
       this.syncDriftLoop();
+      this.updateAutoTimer();
+      this.resumePendingPrepare();
     });
 
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        if (this._auto && !this._auto.ready) this.setAutomaticCalibration(false);
+        if (this._music && this._music.origin !== "participant") this.cancelAcousticCalibration();
+      }
+      this.updateAutoTimer();
+    });
     playerCore.audio.addEventListener("seeking", () => this.playbackDiscontinuity());
     playerCore.onSeeked.add(() => {
       this.playbackDiscontinuity();
+      this.resumePendingPrepare();
       if (!this.inRoom || this.applyingRemoteState) return;
       if (
         this._expectedSeekTarget !== null &&
@@ -407,13 +432,16 @@ export const listenTogether = new (class ListenTogether {
 
   async joinRoom(
     roomIdOrUrl: string,
+    onlyIfFree = false,
   ): Promise<{ ok: boolean; room?: LtRoomSnapshot; error?: string }> {
     const roomId = parseRoomId(roomIdOrUrl);
     if (!roomId) {
       return { ok: false, error: "invalid_room_id" };
     }
+    if (this.room?.roomId === roomId) return { ok: true, room: this.room };
+    if (onlyIfFree && this.room) return { ok: false, error: "already_in_room" };
     if (!msgcli.connected || msgcli.loginState !== "done") {
-      this.pendingJoinRoomId = roomId;
+      if (!onlyIfFree) this.pendingJoinRoomId = roomId;
       return { ok: false, error: "not_connected" };
     }
 
@@ -421,6 +449,7 @@ export const listenTogether = new (class ListenTogether {
     const ans = await msgcli.sendQueryAsync({
       cmd: "lt.join",
       roomId,
+      ...(onlyIfFree ? { onlyIfFree: true } : {}),
     });
     if (ans.resp !== "ok" || !ans.room) {
       return { ok: false, error: ans.reason || ans.resp || "failed" };
@@ -515,10 +544,11 @@ export const listenTogether = new (class ListenTogether {
     return ans.resp === "ok";
   }
 
-  private beginMusic(id: string, revision: number): MusicCalibration {
+  private beginMusic(id: string, revision: number, origin: MusicCalibration["origin"]): MusicCalibration {
     const run: MusicCalibration = {
       id,
       revision,
+      origin,
       round: 0,
       clients: [],
       mic: null,
@@ -526,6 +556,7 @@ export const listenTogether = new (class ListenTogether {
       marker: null,
     };
     this._music = run;
+    this.updateAutoTimer();
     this.stopDriftLoop(false);
     this.armTimeout(run);
     return run;
@@ -536,13 +567,104 @@ export const listenTogether = new (class ListenTogether {
     run.timer = setTimeout(() => this.failMusic(run, "calibration_timeout"), 29000);
   }
 
+  get automaticCalibration(): boolean { return this._auto !== null; }
+
+  private get autoEligible(): boolean {
+    return this.canStartAcousticCalibration && msgcli.connected && !!this.selfMember &&
+      !document.hidden && !this.applyingRemoteState && !this._statePushQueued &&
+      !this.room?.activeCalibrationId && !this.isCalibrated;
+  }
+
+  private stopAuto() {
+    if (!this._auto) return;
+    clearTimeout(this._auto.timer);
+    this._auto.activation.abort();
+    this._auto = null;
+  }
+
+  async setAutomaticCalibration(enabled: boolean): Promise<void> {
+    if (enabled === this.automaticCalibration) return;
+    if (!enabled) {
+      this.stopAuto();
+      if (this._music?.origin === "automatic") this.cancelAcousticCalibration();
+      if (!this._music && !this.isCalibrated) this.setCalibrationStatus({ phase: "idle" });
+      else this.onCalibrationChanged.invoke();
+      return;
+    }
+    if (!this.inRoom || !msgcli.connected || document.hidden) return;
+    if (playerFX.isNativeAudioBypass || !isMicrophoneCaptureSupported()) {
+      this.setCalibrationStatus({ phase: "error", error: playerFX.isNativeAudioBypass ? "native_audio_unsupported" : "mic_unsupported" });
+      return;
+    }
+    const auto: AutoCalibration = { activation: new AbortController(), ready: false, failures: 0 };
+    this._auto = auto;
+    if (this.autoEligible) {
+      // The first measurement can use even a one-time grant from this gesture.
+      auto.ready = true;
+      await this.startMusic("automatic", true);
+      return;
+    }
+    if (!this._music && !this.isCalibrated) this.setCalibrationStatus({ phase: "preparing" });
+    else this.onCalibrationChanged.invoke();
+    try {
+      await Promise.all([
+        playerFX.prepareMusicAudio(auto.activation.signal),
+        requestMicrophoneStream().then(stopMediaStream),
+      ]);
+      if (this._auto !== auto) return;
+      auto.ready = true;
+      if (!this._music && !this.isCalibrated) this.setCalibrationStatus({ phase: "idle" });
+      this.updateAutoTimer();
+    } catch (error) {
+      if (this._auto !== auto) return;
+      this.stopAuto();
+      this.setCalibrationStatus({ phase: "error", error: this.microphoneError(error) });
+    }
+  }
+
+  private updateAutoTimer(newSegment = false) {
+    const auto = this._auto;
+    if (!auto) return;
+    if (newSegment || !auto.ready || !this.autoEligible) {
+      clearTimeout(auto.timer);
+      auto.timer = undefined;
+      if (newSegment) auto.failures = 0;
+    }
+    if (!auto.ready || !this.autoEligible || auto.timer !== undefined) return;
+    const slot = this.room!.members.findIndex(m => m.clientId === msgcli.clientId);
+    const delay = auto.failures ? AUTO_RETRY_MS * Math.min(auto.failures, 3) : AUTO_SETTLE_MS;
+    auto.timer = setTimeout(() => {
+      auto.timer = undefined;
+      if (this._auto === auto && this.autoEligible) void this.startMusic("automatic", false);
+    }, delay + slot * AUTO_MEMBER_STAGGER_MS);
+  }
+
+  private microphoneError(error: unknown) {
+    return (error as Error)?.name === "NotAllowedError" ? "mic_denied" : "calibration_failed";
+  }
+
   async startAcousticCalibration(): Promise<boolean> {
+    return this.startMusic("manual", true);
+  }
+
+  private async startMusic(origin: "manual" | "automatic", userGesture: boolean): Promise<boolean> {
     if (!this.canStartAcousticCalibration || !msgcli.connected || !this.room?.state) return false;
     const roomId = this.room.roomId;
-    const run = this.beginMusic(crypto.randomUUID(), this.room.state.revision);
+    const run = this.beginMusic(crypto.randomUUID(), this.room.state.revision, origin);
     this.setCalibrationStatus({ phase: "preparing" });
     try {
-      // Start both activation and permission acquisition in the original gesture.
+      if (!userGesture) {
+        // A tab may have received a one-time grant, or the user may have revoked
+        // access between tracks. Never open a new permission dialog on a timer.
+        const permission = await navigator.permissions?.query({ name: "microphone" as PermissionName }).catch(() => null);
+        if (this._music !== run) return false;
+        // Some browsers can grant getUserMedia but do not implement the
+        // microphone permission query. Use the grant made at switch-on there.
+        if (permission && permission.state !== "granted") {
+          this.failMusic(run, "mic_reauthorize", false);
+          return false;
+        }
+      }
       const audio = playerFX.prepareMusicAudio(run.abort.signal);
       const microphone = requestMicrophoneStream().then((mic) => {
         if (this._music !== run) {
@@ -572,7 +694,7 @@ export const listenTogether = new (class ListenTogether {
     } catch (err) {
       this.failMusic(
         run,
-        err instanceof Error && err.name === "NotAllowedError" ? "mic_denied" : "calibration_failed",
+        this.microphoneError(err),
       );
       return false;
     }
@@ -617,7 +739,9 @@ export const listenTogether = new (class ListenTogether {
     ++this._statePushSeq;
     this._statePushQueued = false;
     this.stopDriftLoop(true);
+    this.stopAuto();
     this.releaseMusic();
+    this._pendingPrepare = undefined;
     this._verifiedMediaBias = 0;
     if (this._autoplayToast) {
       this._autoplayToast.close();
@@ -653,8 +777,15 @@ export const listenTogether = new (class ListenTogether {
     if (this._music !== run) return;
     this.releaseMusic();
     playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
+    const auto = this._auto;
+    if (auto && run.origin !== "manual") {
+      const retry = ["insufficient_detections", "verification_failed", "calibration_timeout", "calibration_busy", "calibration_interrupted", "delay_out_of_range"].includes(error);
+      if (retry) ++auto.failures;
+      else if (run.origin === "automatic" && error !== "playback_changed") this.stopAuto();
+    }
     this.setCalibrationStatus({ phase: "error", error });
     this.syncDriftLoop();
+    this.updateAutoTimer();
     if (notify && msgcli.connected)
       void msgcli.sendQueryAsync({ cmd: "lt.musicCancel", calibrationId: run.id }).catch(() => {});
   }
@@ -665,6 +796,7 @@ export const listenTogether = new (class ListenTogether {
       void this.resetAcousticCalibration().catch(() => {});
       this.clearVerifiedMusic();
     }
+    this.updateAutoTimer(true);
   }
 
   private clearVerifiedMusic() {
@@ -716,6 +848,7 @@ export const listenTogether = new (class ListenTogether {
       if (seq !== this._statePushSeq) return;
       this._statePushQueued = false;
       this.pushStateNow();
+      this.updateAutoTimer();
     });
   }
 
@@ -762,6 +895,7 @@ export const listenTogether = new (class ListenTogether {
     }
     if (wasVerified && !ev.room.calibratedAt) this.clearVerifiedMusic();
     if (!this._music) playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
+    this.updateAutoTimer(membersChanged);
     this.syncDriftLoop();
     this.onRoomChanged.invoke();
   }
@@ -777,6 +911,11 @@ export const listenTogether = new (class ListenTogether {
     } else {
       this.room!.state = null;
     }
+
+    // State changes invalidate any previous run on the server, even when our
+    // cached room snapshot still includes its activeCalibrationId.
+    this.room!.activeCalibrationId = null;
+    this.updateAutoTimer(true);
 
     // Anti-echo: don't re-load or seek ourselves on our own broadcast
     if (state && msgcli.clientId && state.updatedByClientId === msgcli.clientId) {
@@ -938,6 +1077,8 @@ export const listenTogether = new (class ListenTogether {
       this.onRoomChanged.invoke();
     } finally {
       this._applyDepth--;
+      this.updateAutoTimer();
+      this.resumePendingPrepare();
     }
   }
 
@@ -1011,6 +1152,13 @@ export const listenTogether = new (class ListenTogether {
     }
   }
 
+  private resumePendingPrepare() {
+    const e = this._pendingPrepare;
+    if (!e || this.applyingRemoteState || !this.playingRoomTrack) return;
+    this._pendingPrepare = undefined;
+    if (e.roomId === this.room?.roomId && e.revision === this.room.state?.revision) void this.prepareMusic(e);
+  }
+
   private async prepareMusic(e: MusicPrepareEvent) {
     if (
       !this.room ||
@@ -1025,8 +1173,15 @@ export const listenTogether = new (class ListenTogether {
     // Only the initiating gesture can supply a microphone. Never prompt on a broadcast.
     if ((!run || run.id !== e.calibrationId) && (slot === 0 || e.round !== 1)) return;
     if (!run || run.id !== e.calibrationId) {
+      // The host may already be playing while this phone is buffering or applying
+      // the same seek. The room waits for every ready reply before recording.
+      if (slot !== 0 && e.revision === this.room.state?.revision && !this.room.state?.paused &&
+          (this.applyingRemoteState || !this.playingRoomTrack)) {
+        this._pendingPrepare = e;
+        return;
+      }
       if (run) this.failMusic(run, "calibration_busy", false);
-      run = this.beginMusic(e.calibrationId, e.revision);
+      run = this.beginMusic(e.calibrationId, e.revision, "participant");
     }
     if (e.round !== run.round + 1) return;
     if (
@@ -1114,7 +1269,16 @@ export const listenTogether = new (class ListenTogether {
 
   private musicResult(e: MusicResultEvent) {
     const run = this._music;
-    if (!run || run.id !== e.calibrationId || this.room?.roomId !== e.roomId) return;
+    if (this.room?.roomId !== e.roomId) return;
+    if (this._pendingPrepare?.calibrationId === e.calibrationId) this._pendingPrepare = undefined;
+    if (!run || run.id !== e.calibrationId) {
+      // A local failure releases its microphone before the cancellation reply arrives.
+      if (!run && this.room.activeCalibrationId === e.calibrationId) {
+        this.room.activeCalibrationId = null;
+        this.updateAutoTimer();
+      }
+      return;
+    }
     this.room = e.room;
     if (e.error || run.round !== 2 || !this.room.calibratedAt || !this.playingRoomTrack) {
       this.failMusic(run, e.error || "playback_changed", false);
