@@ -200,6 +200,26 @@ export function readPaint(element: HTMLElement, images: PaintImages, placement: 
       shadow: readBoxShadow(s.textShadow) });
     if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
       result.clip = true;
+      // The room dialog uses native checkboxes and sliders. Their value strings
+      // ("on", "0", etc.) are form data, not their on-screen representation.
+      if (node instanceof HTMLInputElement && (node.type === "checkbox" || node.type === "range")) {
+        const color = style.accentColor === "auto" ? style.color : style.accentColor;
+        if (node.type === "checkbox") {
+          result.borders = result.borders.map(() => ({ width: 1, color }));
+          result.radii = [2, 2, 2, 2];
+          if (node.checked) {
+            const inset = Math.min(box.width, box.height) * 0.24;
+            result.children.push({ fill: color, rect: { x: box.x + inset, y: box.y + inset, width: box.width - 2 * inset, height: box.height - 2 * inset } });
+          }
+        } else {
+          const min = Number(node.min || 0), max = Number(node.max || 100);
+          const fraction = max > min ? (node.valueAsNumber - min) / (max - min) : 0;
+          const size = Math.min(12, box.width, box.height);
+          result.children.push({ fill: color, rect: { x: box.x, y: box.y + box.height / 2 - 1, width: box.width, height: 2 } },
+            { fill: color, rect: { x: box.x + (box.width - size) * (style.direction === "rtl" ? 1 - fraction : fraction), y: box.y + (box.height - size) / 2, width: size, height: size } });
+        }
+        return result;
+      }
       const placeholder = !(node instanceof HTMLSelectElement) && !node.value;
       const s = placeholder ? getComputedStyle(node, "::placeholder") : style;
       let value = node instanceof HTMLSelectElement ? node.selectedOptions[0]?.textContent ?? "" : node.value || node.placeholder;

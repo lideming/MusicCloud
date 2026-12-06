@@ -175,6 +175,20 @@ async function composeInCanvas(api, element) {
   await api.js(`for(const name of ['compositionstart','compositionend','input'])compositionTarget.removeEventListener(name,recordComposition)`);
 }
 
+test('Canvas reflects checkbox and trim changes in the listening room dialog', { skip: !supported, timeout: 60000 }, async t => {
+  const {api} = await browser(t);
+  await api.js(`window.lt=mcloud.listenTogether; lt.room={roomId:'LOCAL',members:[],state:null,controlMode:'host',calibratedAt:Date.now()}; lt.openUI();
+    window.autoBox=document.querySelector('.lt-calib-actions input[type=checkbox]'); window.trim=document.querySelector('.lt-trim-slider');
+    window.sampleControl=(e,dx=0,dy=0)=>{const r=e.getBoundingClientRect();return scenePixel(pageRenderer,r.x+r.width/2+dx,r.y+r.height/2+dy).join(',')}`);
+  await wait(api, 'autoBox?.offsetWidth>0 && trim?.offsetWidth>0 && document.body.hasAttribute("data-canvas-rendered")');
+  await delay(400);
+  const off = await api.js('sampleControl(autoBox)'), centered = await api.js('sampleControl(trim,0,3)');
+  await api.js(`lt._auto={ready:true};lt.manualTrimMs=80;lt.onCalibrationChanged.invoke()`);
+  await wait(api, `autoBox.checked && sampleControl(autoBox)!==${JSON.stringify(off)} && sampleControl(trim,0,3)!==${JSON.stringify(centered)}`);
+  await api.js(`lt._auto=null;lt.onCalibrationChanged.invoke()`);
+  await wait(api, `!autoBox.checked && sampleControl(autoBox)===${JSON.stringify(off)}`);
+});
+
 test('one page scene paints the real application background, header, list and player', { skip: !supported, timeout: 60000 }, async t => {
   const {api}=await browser(t);
   const state=await api.js(`(()=>{const r=mcloud.ui.pageCanvas.renderer;window.pageRenderer=r;return {active:document.body.hasAttribute('data-canvas-rendered'),disposed:r?.disposed,outputs:document.querySelectorAll('.page-canvas').length,old:document.querySelectorAll('.sidebar-canvas,.list-content-canvas,.player-canvas').length,stats:r?.stats,warnings:canvasWarnings,errors:canvasErrors,resources:[...r.resources.keys()].map(e=>e.id||e.className).slice(0,50)}})()`);
@@ -431,9 +445,8 @@ test('real list empty/loading/error content paints, retries natively and stops a
   assert.match(empty.text,/Empty/); assert.ok(empty.ink>40 && empty.rows===0,JSON.stringify(empty));
   await api.js('window.loading=new mcloud.webfx.LoadingIndicator();view.useLoadingIndicator(loading)'); await delay(1400);
   await api.js(`window.readScene=renderer=>{const gl=renderer.canvas.getContext('webgl'),p=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,p);return p};window.loadingBefore=readScene(pageRenderer);window.loadingFrames=pageRenderer.stats.frames`);
-  await delay(90);
-  const animated = await api.js(`(()=>{const after=readScene(pageRenderer);let changed=0;for(let i=0;i<after.length;i++)if(after[i]!==loadingBefore[i])changed++;return {changed,frames:pageRenderer.stats.frames-loadingFrames}})()`);
-  assert.ok(animated.changed>20 && animated.frames>0,JSON.stringify(animated));
+  // Sampling twice at fixed wall-clock times can land on the same animation phase.
+  await wait(api, `(()=>{if(pageRenderer.stats.frames===loadingFrames)return false;const after=readScene(pageRenderer);let changed=0;for(let i=0;i<after.length;i++)if(after[i]!==loadingBefore[i]&&++changed>20)return true;return false})()`);
   await api.js(`window.retries=0;loading.error('Fixture failure',()=>{retries++;loading.reset()})`); await delay(400);
   const error = await api.js(`(()=>{const p=readScene(pageRenderer);let red=0;for(let i=0;i<p.length;i+=4)if(p[i]>p[i+1]+80&&p[i+3]>20)red++;return {red,text:loading.dom.textContent}})()`);
   assert.ok(error.red>40); assert.match(error.text,/Fixture failure/);

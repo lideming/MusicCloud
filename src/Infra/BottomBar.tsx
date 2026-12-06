@@ -28,6 +28,8 @@ import order_random from "../../resources/order_random.svg";
 import order_repeat from "../../resources/order_repeat.svg";
 import order_repeat_1 from "../../resources/order_repeat_1.svg";
 import volume from "../../resources/volume.svg";
+import devices from "../../resources/devices.svg";
+import icon_listen_together from "../../resources/listen_together.svg";
 import expand from "../../resources/expand.svg";
 import icon_switch from "../../resources/switch.svg";
 import type { Track } from "../Track/Track";
@@ -38,6 +40,9 @@ import { I, i18n } from "../I18n/I18n";
 import { trackContextMenu } from "../Track/TrackContextMenu";
 import { desktopApi } from "./desktopApi";
 import { isIOS } from "./utils";
+import { user } from "../API/User";
+import { crossDevice } from "../Player/CrossDevice";
+import { listenTogether } from "../Player/ListenTogether";
 
 const loopModeToIcon: Record<PlayingLoopMode, string> = {
   "list-seq": order_seq,
@@ -68,6 +73,8 @@ export class BottomBar extends View {
     title: () => i18n.get("loopmode_" + this.loopMode),
   });
   btnVolume = new VolumeButton();
+  btnDevices = new DevicesButton();
+  btnListenTogether = new ListenTogetherButton();
   btnGroup = new ControlButton({
     icon: icon_switch,
     title: () => I`Next in group`,
@@ -102,15 +109,23 @@ export class BottomBar extends View {
           <div class="control-split-h">
             {this.progressBar}
             <div class="bottom-controls">
-              {this.trackInfo}
-              {this.btnOrder}
-              {this.btnPrev}
-              {this.btnPlay}
-              {this.btnNext}
-              {this.btnGroup}
-              {this.btnVolume}
-              {this.lyrics}
-              {this.btnFullscreen}
+              <div class="bottom-controls-left">{this.trackInfo}</div>
+              <div class="bottom-controls-center">
+                {this.btnOrder}
+                {this.btnPrev}
+                {this.btnPlay}
+                {this.btnNext}
+              </div>
+              <div class="bottom-controls-right">
+                {this.lyrics}
+                <div class="bottom-controls-tools">
+                  {this.btnGroup}
+                  {this.btnVolume}
+                  {this.btnDevices}
+                  {this.btnListenTogether}
+                  {this.btnFullscreen}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -187,6 +202,33 @@ export class BottomBar extends View {
       ui.sidebar.toggleHide(true);
       document.documentElement.requestFullscreen();
     });
+    const updateDevicesBtn = () => {
+      this.btnDevices.hidden = user.state !== "logged";
+      this.btnDevices.setOnlineCount(crossDevice.otherClients.length);
+      this.btnDevices.updateDom();
+    };
+    user.onSwitchedUser.add(updateDevicesBtn);
+    crossDevice.onClientsChanged.add(updateDevicesBtn);
+    updateDevicesBtn();
+    this.btnDevices.onActive.add((e) => {
+      e.preventDefault();
+      crossDevice.openUI(e as MouseEvent);
+    });
+    const updateListenTogetherBtn = () => {
+      this.btnListenTogether.hidden = user.state !== "logged";
+      this.btnListenTogether.setRoomState(
+        listenTogether.inRoom,
+        listenTogether.room?.members.length ?? 0,
+      );
+      this.btnListenTogether.updateDom();
+    };
+    user.onSwitchedUser.add(updateListenTogetherBtn);
+    listenTogether.onRoomChanged.add(updateListenTogetherBtn);
+    updateListenTogetherBtn();
+    this.btnListenTogether.onActive.add((e) => {
+      e.preventDefault();
+      listenTogether.openUI(e as MouseEvent);
+    });
     this.btnGroup.onActive.add((e) => {
       e.preventDefault();
       const current = playerCore.track!;
@@ -220,6 +262,63 @@ class ControlButton extends View {
   }
   set disabled(val: boolean) {
     this.toggleClass("disabled", val);
+  }
+  override updateDom() {
+    super.updateDom();
+    this.dom.title = this.title?.() ?? "";
+  }
+}
+
+class DevicesButton extends View {
+  title: () => string = () => I`Devices`;
+  refBadge = new Ref<HTMLElement>();
+  constructor() {
+    super();
+    this.hidden = true;
+  }
+  createDom() {
+    return (
+      <div class="control-btn devices-btn clickable">
+        <span class="devices-icon" innerHTML={devices}></span>
+        <span ref={this.refBadge} class="devices-badge" hidden></span>
+      </div>
+    );
+  }
+  setOnlineCount(count: number) {
+    this.toggleClass("has-devices", count > 0);
+    if (this.refBadge.value) {
+      this.refBadge.value.hidden = count <= 0;
+      this.refBadge.value.textContent = count > 9 ? "9+" : String(count);
+    }
+  }
+  override updateDom() {
+    super.updateDom();
+    this.dom.title = this.title?.() ?? "";
+  }
+}
+
+class ListenTogetherButton extends View {
+  title: () => string = () => I`Listen Together`;
+  refBadge = new Ref<HTMLElement>();
+  constructor() {
+    super();
+    this.hidden = true;
+  }
+  createDom() {
+    return (
+      <div class="control-btn devices-btn lt-btn clickable">
+        <span class="devices-icon" innerHTML={icon_listen_together}></span>
+        <span ref={this.refBadge} class="devices-badge" hidden></span>
+      </div>
+    );
+  }
+  setRoomState(inRoom: boolean, memberCount: number) {
+    this.toggleClass("in-room", inRoom);
+    if (this.refBadge.value) {
+      this.refBadge.value.hidden = !inRoom;
+      this.refBadge.value.textContent =
+        memberCount > 9 ? "9+" : memberCount > 0 ? String(memberCount) : "";
+    }
   }
   override updateDom() {
     super.updateDom();
