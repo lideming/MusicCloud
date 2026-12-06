@@ -564,7 +564,10 @@ export const listenTogether = new (class ListenTogether {
         revision: run.revision,
         calibrationId: run.id,
       });
-      if (ans.resp !== "ok") throw new Error(ans.reason || ans.resp);
+      if (ans.resp !== "ok") {
+        this.failMusic(run, ans.reason || ans.resp, false);
+        return false;
+      }
       return this._music === run;
     } catch (err) {
       this.failMusic(
@@ -1091,7 +1094,8 @@ export const listenTogether = new (class ListenTogether {
       if (!this.playingRoomTrack) throw new Error("playback_changed");
       const reference = run.marker!.finish();
       this.setCalibrationStatus({ phase: "analyzing" });
-      const matches = estimateMusicOffsets(reference, mic, run.clients.length);
+      const matches = estimateMusicOffsets(reference, mic, run.clients.length, diagnostics =>
+        console.debug("[ListenTogether] music measurement", round, diagnostics));
       if (matches.length !== run.clients.length || matches.some((m) => !m || !Number.isFinite(m.lagMs)))
         throw new Error("insufficient_detections");
       run.settle = undefined;

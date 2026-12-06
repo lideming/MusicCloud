@@ -11,6 +11,7 @@ import {
 import { I } from "../I18n/I18n";
 import { msgcli } from "../API/MessageClient";
 import { user } from "../API/User";
+import { playerCore } from "./PlayerCore";
 import {
   listenTogether,
   LtMemberInfo,
@@ -93,6 +94,12 @@ export class ListenTogetherDialog extends Dialog {
   });
 
   private _onChangedCb = () => this.renderAll();
+  private updateCalibrationButton = () => {
+    this._btnCalibrate.updateWith({
+      text: listenTogether.isCalibrating ? I`Cancel` : I`Start acoustic calibration`,
+      disabled: !listenTogether.isCalibrating && !listenTogether.canStartAcousticCalibration,
+    });
+  };
 
   constructor() {
     super();
@@ -230,6 +237,10 @@ export class ListenTogetherDialog extends Dialog {
   private handleShown() {
     listenTogether.onRoomChanged.add(this._onChangedCb);
     listenTogether.onCalibrationChanged.add(this._onChangedCb);
+    playerCore.onStateChanged.add(this.updateCalibrationButton);
+    playerCore.onTrackChanged.add(this.updateCalibrationButton);
+    playerCore.audio.addEventListener("seeking", this.updateCalibrationButton);
+    playerCore.audio.addEventListener("seeked", this.updateCalibrationButton);
     if (
       listenTogether.pendingJoinRoomId &&
       this._refJoinInput.value &&
@@ -244,6 +255,10 @@ export class ListenTogetherDialog extends Dialog {
   private handleClosed() {
     listenTogether.onRoomChanged.remove(this._onChangedCb);
     listenTogether.onCalibrationChanged.remove(this._onChangedCb);
+    playerCore.onStateChanged.remove(this.updateCalibrationButton);
+    playerCore.onTrackChanged.remove(this.updateCalibrationButton);
+    playerCore.audio.removeEventListener("seeking", this.updateCalibrationButton);
+    playerCore.audio.removeEventListener("seeked", this.updateCalibrationButton);
   }
 
   private setLobbyError(text: string) {
@@ -352,6 +367,15 @@ export class ListenTogetherDialog extends Dialog {
           case "need_two_devices":
             msg = I`At least 2 devices are needed to calibrate.`;
             break;
+          case "unknownCmd":
+            msg = I`The app and server use different calibration versions. Refresh all players before retrying.`;
+            break;
+          case "calibration_timeout":
+            msg = I`Calibration timed out. Check that all devices are playing and try again.`;
+            break;
+          case "verification_failed":
+            msg = I`The speakers were still out of sync on the second measurement. The correction was not saved.`;
+            break;
           case "insufficient_detections":
             msg = I`Could not distinguish every speaker. Try a brighter passage and check that all devices are audible.`;
             break;
@@ -435,10 +459,7 @@ export class ListenTogetherDialog extends Dialog {
       this._refCalibStatus.value.classList.toggle("is-error", status.isError);
     }
 
-    this._btnCalibrate.updateWith({
-      text: listenTogether.isCalibrating ? I`Cancel` : I`Start acoustic calibration`,
-      disabled: !listenTogether.isCalibrating && !listenTogether.canStartAcousticCalibration,
-    });
+    this.updateCalibrationButton();
     this._btnResetCalibrate.hidden = !calibrated;
     this._btnResetCalibrate.updateWith({
       disabled: listenTogether.isCalibrating,

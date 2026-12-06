@@ -862,6 +862,18 @@ test("music delay is provisional until a second capture verifies actual playback
   assert.equal(h.playerFX.syncDelayMs, 0);
 });
 
+test("a server that cannot start calibration leaves its reason and releases the microphone", async () => {
+  const h = await calibrationRoom({});
+  const pending = h.listenTogether.startAcousticCalibration();
+  await flush();
+  const req = h.command("lt.musicStart");
+  h.ws.receive({ queryId: req.queryId, resp: "unknownCmd" });
+  assert.equal(await pending, false);
+  assert.equal(h.listenTogether.calibrationStatus.error, "unknownCmd");
+  assert.equal(h.getMicStoppedCount(), 1);
+  assert.equal(h.command("lt.musicCancel"), undefined);
+});
+
 test("cancel releases the mic and restores prior delay even with a capture outstanding; late success is ignored", async () => {
   const h = await calibrationRoom({});
   const id = await h.start();
