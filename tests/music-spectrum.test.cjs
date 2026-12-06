@@ -49,11 +49,11 @@ const song = music();
 const refAt = Math.round(0.42 * rate), micAt = Math.round(1.14 * rate);
 function pcm(samples, sampleRate = rate) { return {samples, sampleRate}; }
 const ref = pcm(song.slice(refAt, refAt + 5.8 * rate));
-function mixed(delays, gains, noise = 0.001) {
+function mixed(delays, gains, noise = 0.001, source = song) {
   const samples = new Float32Array(rate * 4), rand = random(54112);
   for (let slot = 0; slot < delays.length; slot++) {
     if (gains[slot] === 0) continue;
-    const rendered = convolve(song, musicMarkerImpulse(rate, slot, delays.length));
+    const rendered = convolve(source, musicMarkerImpulse(rate, slot, delays.length));
     const d = Math.round(delays[slot] / 1000 * rate);
     for (let j = 0; j < samples.length; j++) {
       const i = j + micAt - d;
@@ -110,6 +110,26 @@ test('a missing speaker is not reported at the lag of its much louder neighbor',
   assert.equal(diagnostic.slots[0].windows.length, 2);
   assert.ok(diagnostic.slots[0].windows.every(w => w.accepted && w.lagMs !== null && w.runnerLagMs !== null));
   assert.ok(diagnostic.mic.rmsDbFS > -60 && diagnostic.mic.durationMs === 4000);
+});
+
+test('two matching windows resolve a strong competing reflection confined to one snippet', () => {
+  const delays = [122, 54], mic = mixed(delays, [0.6, 0.4]);
+  const echo = Math.round(0.09 * rate);
+  for (let i = 2 * rate; i >= echo; i--) mic.samples[i] += 0.76 * mic.samples[i - echo];
+  let d;
+  checkLags(estimateMusicOffsets(ref, mic, 2, x => { d = x; }), delays, 1);
+  assert.ok(d.slots.some(s => s.windows.some(w => !w.accepted) && s.jointProminence >= 1.45));
+  // Two equally strong paths throughout both snippets are ambiguous.
+  const tied = mixed(delays, [0.6, 0.4]);
+  for (let i = tied.samples.length - 1; i >= echo; i--) tied.samples[i] += tied.samples[i - echo];
+  assert.deepEqual(estimateMusicOffsets(ref, tied, 2), [null, null]);
+});
+
+test('a repeated full-band drum loop cannot resolve which repetition each phone is playing', () => {
+  const period = rate / 2;
+  const loop = Float32Array.from({length: song.length}, (_, i) => song[rate + i % period]);
+  const mic = mixed([10, 46], [0.75, 0.45], 0.0001, loop);
+  assert.deepEqual(estimateMusicOffsets(pcm(loop.slice(refAt, refAt + ref.samples.length)), mic, 2), [null, null]);
 });
 
 test('silence, band-limited or repeating music and unrelated recordings give no reliable match', () => {

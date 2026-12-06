@@ -10,7 +10,7 @@ interface WindowEvidence {
 }
 export interface MusicMatchDiagnostics {
   reference: CaptureLevel; mic: CaptureLevel;
-  slots: { slot: number; windows: WindowEvidence[]; differenceMs: number | null;
+  slots: { slot: number; windows: WindowEvidence[]; differenceMs: number | null; jointProminence: number | null;
     outcome: 'invalid_capture' | 'insufficient_bands' | 'weak_peak' | 'inconsistent_lag' | 'matched' }[];
 }
 
@@ -183,7 +183,7 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
       rmsDbFS: db(sum / Math.max(pcm.samples.length, 1)) };
   };
   const diagnostic: MusicMatchDiagnostics | null = report ? { reference: level(reference), mic: level(mic),
-    slots: Array.from({length: count}, (_, slot) => ({slot, windows: [], differenceMs: null, outcome: 'invalid_capture'})) } : null;
+    slots: Array.from({length: count}, (_, slot) => ({slot, windows: [], differenceMs: null, jointProminence: null, outcome: 'invalid_capture'})) } : null;
   const missing = Array<null>(count).fill(null);
   for (const pcm of [reference, mic]) if (!Number.isFinite(pcm.sampleRate) || pcm.sampleRate < minSampleRate ||
     pcm.samples.length < pcm.sampleRate * 1.5 || pcm.samples.length > pcm.sampleRate * 12) {
@@ -193,7 +193,7 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
   const ref = resample(reference), heard = resample(mic);
   const n = nextPow2(ref.length), portion = Math.round(0.65 * analysisRate);
   const r = spectrum(ref, 0, ref.length, n, analysisRate * 0.02);
-  const candidates: MusicArrival[][] = Array.from({length: count}, () => []);
+  const candidates: { lagMs: number; prominence: number; strength: number }[][] = Array.from({length: count}, () => []);
   for (const fraction of [0.3, 0.7]) {
     const start = Math.floor((heard.length - portion) * fraction);
     const m = spectrum(heard, start, portion, n, portion / 5);
@@ -253,22 +253,28 @@ export function estimateMusicOffsets(reference: MusicPcm, mic: MusicPcm, count: 
       const lagMs = (start - best) * 1000 / analysisRate;
       const accepted = prominence >= 1.45 && strength >= 7;
       if (window) Object.assign(window, {lagMs, runnerLagMs: (start - runnerAt) * 1000 / analysisRate, prominence, strength, accepted});
-      if (accepted) candidates[slot].push({slot,
-        lagMs,
-        confidence: Math.min(1, prominence / 3, strength / 14),
-      });
+      candidates[slot].push({lagMs, prominence, strength});
     }
   }
   const result = candidates.map((pair, slot) => {
-    if (diagnostic) {
-      const s = diagnostic.slots[slot], [a, b] = s.windows;
-      if (a.lagMs !== null && b.lagMs !== null) s.differenceMs = Math.abs(a.lagMs - b.lagMs);
-      s.outcome = s.differenceMs === null ? 'insufficient_bands' : pair.length < 2 ? 'weak_peak' :
-        s.differenceMs > 3 ? 'inconsistent_lag' : 'matched';
-    }
-    if (pair.length !== 2 || Math.abs(pair[0].lagMs - pair[1].lagMs) > 3) return null;
-    return {slot: pair[0].slot, lagMs: (pair[0].lagMs + pair[1].lagMs) / 2,
-      confidence: Math.min(pair[0].confidence, pair[1].confidence)};
+    const s = diagnostic?.slots[slot];
+    if (pair.length !== 2) { if (s) s.outcome = 'insufficient_bands'; return null; }
+    const [a, b] = pair, delta = Math.abs(a.lagMs - b.lagMs);
+    const joint = Math.sqrt(a.prominence * b.prominence);
+    if (s) { s.differenceMs = delta; s.jointProminence = joint; }
+    if (delta > 3) { if (s) s.outcome = 'inconsistent_lag'; return null; }
+    // Two disjoint snippets vote for nearly the same lag. Every distant
+    // alternative is bounded by each window's runner, so the geometric mean
+    // of the peak ratios lower-bounds their combined separation. When using
+    // this joint evidence require tighter agreement and one unambiguous vote:
+    // one strong window must not rescue a weak or unrelated second recording.
+    const standalone = Math.min(a.prominence, b.prominence) >= 1.45;
+    const corroborated = delta <= 1 && Math.max(a.prominence, b.prominence) >= 1.45 && joint >= 1.45;
+    const strength = Math.min(a.strength, b.strength);
+    if (strength < 7 || !(standalone || corroborated)) { if (s) s.outcome = 'weak_peak'; return null; }
+    if (s) s.outcome = 'matched';
+    return {slot, lagMs: (a.lagMs + b.lagMs) / 2,
+      confidence: Math.min(1, (standalone ? Math.min(a.prominence, b.prominence) : joint) / 3, strength / 14)};
   });
   if (diagnostic) report!(diagnostic);
   return result;
