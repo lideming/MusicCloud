@@ -86,6 +86,10 @@ body {
   height: 100%;
   overflow: hidden;
 }
+// On iOS Home Screen, 100dvh can exclude the status bar even with viewport-fit=cover.
+@media (display-mode: standalone) {
+  html { height: 100vh; }
+}
 body.dark {
   --color-bg: black;
   --color-bg-transparent: #00000033;
