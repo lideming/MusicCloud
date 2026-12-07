@@ -1047,7 +1047,7 @@ async function onlineDevice(id) {
   h.userMock.state = "logged";
   h.apiMock.defaultAuth = "Bearer tok";
   h.listenTogether.init();
-  h.crossDevice.init(h.listenTogether);
+  h.crossDevice.init();
   h.msgcli.init();
   const ws = h.sockets[0];
   ws.open();
@@ -1062,112 +1062,87 @@ function emitDeviceEvent(h, event, data) {
   h.ws.receive({ cmd: "event", event, data });
 }
 
-function relayCommand(sender, receiver, action) {
-  const request = sender.ws.sent.find(m => m.cmd === "clientCommand" && m.command.action === action);
-  assert.equal(request.targetClientId, receiver.id);
-  sender.ws.receive({ resp: "ok", queryId: request.queryId, commandId: request.commandId });
-  emitDeviceEvent(receiver, "client-command", { ...request, fromClientId: sender.id });
-  return request;
-}
+test("Same-account lt.addClient and lt.removeClient enter/exit rooms directly via server events", async () => {
+  const host = await onlineDevice("host");
+  const guest = await onlineDevice("guest");
+  const song = makeTrack(42);
+  await host.playerCore.loadTrackAt(song, 37, true, "click");
+  guest.uploadsMock.tracks.push(song);
 
-function relayResult(receiver, sender, request) {
-  const result = receiver.ws.sent.find(m => m.cmd === "clientCommandResult" && m.commandId === request.commandId);
-  assert.equal(result.targetClientId, sender.id);
-  emitDeviceEvent(sender, "client-command-result", { ...result, fromClientId: receiver.id });
-  return result;
-}
+  const adding = host.listenTogether.addSameAccountDevice(guest.id);
+  const req = host.ws.sent.find(m => m.cmd === "lt.addClient");
+  assert.equal(req.targetClientId, guest.id);
+  assert.equal(req.controlMode, "host");
+  assert.equal(req.initialState.nowPlaying.trackid, 42);
+  assert.equal(host.ws.sent.some(m => m.cmd === "clientCommand"), false);
 
-function answerCreate(host) {
-  const create = host.ws.sent.find(m => m.cmd === "lt.create");
-  assert.equal(create.controlMode, "host");
-  const initial = create.initialState;
   const room = {
-    roomId: "ROOM42", hostClientId: host.id, controlMode: "host",
-    members: [{ clientId: host.id, isHost: true, syncDelayMs: 0 }], calibratedAt: null,
-    state: initial ? { ...initial.nowPlaying, paused: initial.paused, positionSec: initial.positionSec,
-      playbackRate: initial.playbackRate, length: initial.trackInfo.length,
-      revision: 1, anchorServerTime: host.getNow(), updatedByClientId: host.id } : null,
+    roomId: "ROOM42",
+    hostClientId: host.id,
+    controlMode: "host",
+    members: [
+      { clientId: host.id, userId: 1, username: "alice", clientName: "host", isHost: true, syncDelayMs: 0 },
+      { clientId: guest.id, userId: 1, username: "alice", clientName: "guest", isHost: false, syncDelayMs: 0 },
+    ],
+    calibratedAt: null,
+    state: {
+      listid: 0, position: 0, trackid: 42, profile: "256k",
+      trackName: song.name, trackArtist: song.artist, thumburl: "",
+      length: 180, paused: false, positionSec: 37, playbackRate: 1,
+      revision: 1, anchorServerTime: host.getNow(), updatedByClientId: host.id,
+    },
   };
-  host.ws.receive({ resp: "ok", queryId: create.queryId, room });
-  return room;
-}
-
-for (const reverse of [false, true]) {
-  test(`Device list joins ${reverse ? "the selected device's" : "the local device's"} playback without handing off`, async () => {
-    const host = await onlineDevice("host");
-    const guest = await onlineDevice("guest");
-    const song = makeTrack(42);
-    await host.playerCore.loadTrackAt(song, 37, true, "click");
-    guest.uploadsMock.tracks.push(song);
-    const requester = reverse ? guest : host;
-    const selected = reverse ? { id: host.id, playing: { trackid: 42, paused: false } } : { id: guest.id, playing: null };
-    const listening = requester.crossDevice.listenWith(selected);
-    let command;
-    if (reverse) command = relayCommand(guest, host, "inviteToRoom");
-    const room = answerCreate(host);
-    assert.equal(room.state.positionSec, 37);
-    assert.equal(room.state.paused, false);
-    await flush();
-    if (reverse) {
-      // A result from a different logged-in device must not direct the requester into its room.
-      emitDeviceEvent(guest, "client-command-result", { commandId: command.commandId, ok: true, fromClientId: "other", roomId: "OTHER" });
-      await flush();
-      assert.equal(guest.ws.sent.some(m => m.cmd === "lt.join"), false);
-      assert.equal(relayResult(host, guest, command).roomId, room.roomId);
-    } else {
-      command = relayCommand(host, guest, "joinRoom");
-    }
-    await flush();
-    const join = guest.ws.sent.find(m => m.cmd === "lt.join");
-    assert.equal(join.roomId, room.roomId);
-    assert.equal(join.onlyIfFree, true);
-    room.members.push({ clientId: guest.id, isHost: false, syncDelayMs: 0 });
-    guest.ws.receive({ resp: "ok", queryId: join.queryId, room });
-    emitDeviceEvent(host, "lt-room-updated", { room });
-    await flush();
-    if (!reverse) assert.equal(relayResult(guest, host, command).ok, true);
-    assert.equal(await listening, true);
-    for (const device of [host, guest]) {
-      assert.equal(device.playerCore.track.id, 42);
-      assert.equal(device.playerCore.isPlaying, true);
-      assert.equal(device.audio.currentTime, 37);
-      assert.equal(device.micRequests.length, 0);
-    }
-    assert.equal(guest.listenTogether.canControl, false);
-    const count = requester.ws.sent.length;
-    assert.equal(await requester.crossDevice.listenWith(selected), true);
-    assert.equal(requester.ws.sent.length, count);
-
-    // Adding another device uses the existing room. A client already in a different
-    // room declines the invite; it does not leave or change playback.
-    const third = await onlineDevice("third");
-    third.listenTogether.room = { ...room, roomId: "OTHER", members: [] };
-    const adding = host.crossDevice.listenWith({ id: third.id, playing: null });
-    await flush();
-    const next = host.ws.sent.filter(m => m.cmd === "clientCommand" && m.targetClientId === third.id).at(-1);
-    emitDeviceEvent(third, "client-command", { ...next, fromClientId: host.id });
-    await flush();
-    assert.equal(relayResult(third, host, next).error, "already_in_room");
-    assert.equal(await adding, false);
-    assert.equal(third.listenTogether.room.roomId, "OTHER");
-    assert.equal(third.ws.sent.some(m => m.cmd === "lt.join"), false);
-    assert.equal(host.ws.sent.filter(m => m.cmd === "lt.create").length, 1);
-  });
-}
-
-test("Idle devices can be grouped; concurrent additions share one room and report unsupported/offline targets", async () => {
-  const h = await onlineDevice("local");
-  const one = h.crossDevice.listenWith({ id: "older", playing: null });
-  const two = h.crossDevice.listenWith({ id: "offline", playing: null });
-  assert.equal(h.ws.sent.filter(m => m.cmd === "lt.create").length, 1);
-  assert.equal(answerCreate(h).state, null);
+  // Even if lt-room-updated arrives before the query reply on host, both devices converge cleanly
+  emitDeviceEvent(host, "lt-room-updated", { room });
+  emitDeviceEvent(guest, "lt-room-updated", { room });
+  host.ws.receive({ resp: "ok", queryId: req.queryId, room });
   await flush();
-  for (const cmd of h.ws.sent.filter(m => m.cmd === "clientCommand")) {
-    assert.deepEqual(cmd.command, { action: "joinRoom", roomId: "ROOM42" });
-    h.ws.receive({ resp: "fail", queryId: cmd.queryId, reason: cmd.targetClientId === "older" ? "bad_arg" : "client_not_found" });
+  assert.equal((await adding).ok, true);
+
+  for (const device of [host, guest]) {
+    assert.equal(device.listenTogether.inRoom, true);
+    assert.equal(device.playerCore.track.id, 42);
+    assert.equal(device.playerCore.isPlaying, true);
+    assert.equal(device.audio.currentTime, 37);
+    assert.equal(device.micRequests.length, 0);
   }
-  assert.deepEqual(await Promise.all([one, two]), [false, false]);
-  assert.ok(h.toasts.some(t => /Update MusicCloud/.test(t.text)));
-  assert.ok(h.toasts.some(t => /online/.test(t.text)));
-  assert.equal(h.playerCore.track, null);
+  assert.equal(host.listenTogether.isInSameRoom(guest.id), true);
+  assert.equal(guest.listenTogether.canControl, false);
+
+  // Idempotent when already in the same room
+  const sentBefore = host.ws.sent.length;
+  assert.equal((await host.listenTogether.addSameAccountDevice(guest.id)).ok, true);
+  assert.equal(host.ws.sent.length, sentBefore);
+
+  // Removing guest pauses guest's room track and clears its room state
+  const removing = host.listenTogether.removeSameAccountDevice(guest.id);
+  const remReq = host.ws.sent.find(m => m.cmd === "lt.removeClient");
+  assert.equal(remReq.targetClientId, guest.id);
+  const afterRemove = { ...room, members: [room.members[0]] };
+  emitDeviceEvent(guest, "lt-room-updated", { room: afterRemove });
+  host.ws.receive({ resp: "ok", queryId: remReq.queryId, room: afterRemove });
+  await flush();
+  assert.equal((await removing).ok, true);
+  assert.equal(host.listenTogether.isInSameRoom(guest.id), false);
+  assert.equal(guest.listenTogether.inRoom, false);
+  assert.equal(guest.playerCore.isPlaying, false);
+});
+
+test("Same-account error formatting distinguishes server version, old client tab, occupied room and offline", async () => {
+  const h = await onlineDevice("local");
+  assert.match(h.listenTogether.formatSameAccountError("unknownCmd"), /Server needs an update/);
+  assert.match(h.listenTogether.formatSameAccountError("client_unsupported", "Phone"), /Refresh MusicCloud on "Phone"/);
+  assert.match(h.listenTogether.formatSameAccountError("already_in_room"), /already in another room/);
+  assert.match(h.listenTogether.formatSameAccountError("client_not_found"), /no longer online/);
+  // bad_arg must not blame the frontend or server version
+  assert.doesNotMatch(h.listenTogether.formatSameAccountError("bad_arg"), /Refresh|Server needs an update|Update MusicCloud/i);
+
+  // Failure never leaves the caller stuck in an orphan room
+  const pending = h.listenTogether.addSameAccountDevice("offline");
+  const req = h.ws.sent.find(m => m.cmd === "lt.addClient");
+  h.ws.receive({ resp: "fail", queryId: req.queryId, reason: "client_not_found" });
+  const res = await pending;
+  assert.equal(res.ok, false);
+  assert.equal(res.error, "client_not_found");
+  assert.equal(h.listenTogether.inRoom, false);
 });

@@ -7,6 +7,7 @@ import {
   TextBtn,
   TextCompositionWatcher,
   TextView,
+  Toast,
   View,
   formatDuration,
   jsx,
@@ -50,6 +51,7 @@ export class CrossDeviceDialog extends Dialog {
   private _refRenameInput = new Ref<HTMLInputElement>();
   private _refCurrentTrack = new Ref<HTMLElement>();
   private _refCurrentStatus = new Ref<HTMLElement>();
+  private _refSpeaker = new Ref<HTMLSelectElement>();
   private _listContainer = new View({ tag: "div.cd-device-list" });
   private _emptyView = new TextView({
     tag: "div.cd-empty",
@@ -83,7 +85,6 @@ export class CrossDeviceDialog extends Dialog {
     this.width = "460px";
     this.toggleClass("cross-device-dialog", true);
     this._btnSaveName.toggleClass("btn-primary", true);
-    const speaker = new Ref<HTMLSelectElement>();
 
     this.addContent(
       <div class="cd-section cd-current-device">
@@ -110,7 +111,7 @@ export class CrossDeviceDialog extends Dialog {
         </div>
         <label class="cd-speaker-channel" hidden={playerFX.isNativeAudioBypass}>
           <span>{() => I`Speaker output`}</span>{" "}
-          <select ref={speaker}>
+          <select ref={this._refSpeaker}>
             <option value="stereo">{() => I`Stereo`}</option>
             <option value="left">{() => I`Left channel`}</option>
             <option value="right">{() => I`Right channel`}</option>
@@ -126,9 +127,10 @@ export class CrossDeviceDialog extends Dialog {
       </div>,
     );
 
-    speaker.value!.value = playerFX.speakerChannel;
-    speaker.value!.addEventListener("change", () => {
-      const value = speaker.value!.value;
+    const speaker = this._refSpeaker.value!;
+    speaker.value = playerFX.speakerChannel;
+    speaker.addEventListener("change", () => {
+      const value = speaker.value;
       if (value === "left" || value === "right" || value === "stereo") playerFX.setSpeakerChannel(value);
     });
     this._compositionWatcher = new TextCompositionWatcher(
@@ -165,6 +167,9 @@ export class CrossDeviceDialog extends Dialog {
     playerCore.onStateChanged.add(this._onPlayerChangedCb);
 
     this.cancelRename();
+    if (this._refSpeaker.value) {
+      this._refSpeaker.value.value = playerFX.speakerChannel;
+    }
     this.renderAll();
     crossDevice.refreshClients().catch(() => {});
 
@@ -284,7 +289,10 @@ export class CrossDeviceDialog extends Dialog {
     for (const client of others) {
       let card = this._cards.get(client.id);
       if (!card) {
-        card = new RemoteDeviceCard(client, hasLocalTrack);
+        card = new RemoteDeviceCard(client, hasLocalTrack, () => {
+          this.close();
+          listenTogether.openUI();
+        });
         this._cards.set(client.id, card);
         this._listContainer.appendView(card);
       } else {
@@ -304,6 +312,7 @@ export class CrossDeviceDialog extends Dialog {
 class RemoteDeviceCard extends View {
   client: ClientInfo;
   private _hasLocalTrack: boolean;
+  private _onEnteredRoom: () => void;
   private _connecting = false;
   private _isSeeking = false;
   private _seekPreviewSec = 0;
@@ -348,28 +357,37 @@ class RemoteDeviceCard extends View {
 
   private async handleTogether() {
     if (this._connecting) return;
-    if (crossDevice.isInSameRoom(this.client.id)) {
-      listenTogether.openUI();
+    if (listenTogether.isInSameRoom(this.client.id)) {
+      this._onEnteredRoom();
       return;
     }
     this._connecting = true;
     this._btnTogether.updateWith({ disabled: true });
     try {
-      await crossDevice.listenWith(this.client);
+      const res = await listenTogether.addSameAccountDevice(this.client.id);
+      if (res.ok) {
+        this._onEnteredRoom();
+      } else {
+        Toast.show(
+          listenTogether.formatSameAccountError(res.error, this.client.name),
+          4000,
+        );
+      }
     } finally {
       this._connecting = false;
       this._btnTogether.updateWith({ disabled: false });
     }
   }
 
-  constructor(client: ClientInfo, hasLocalTrack: boolean) {
+  constructor(client: ClientInfo, hasLocalTrack: boolean, onEnteredRoom: () => void) {
     super();
     this.client = client;
     this._hasLocalTrack = hasLocalTrack;
+    this._onEnteredRoom = onEnteredRoom;
     this._btnTogether = new ButtonView({
       type: "inline",
       text: () => this._connecting ? I`Connecting...` :
-        crossDevice.isInSameRoom(this.client.id) ? I`In this room` : I`Listen Together`,
+        listenTogether.isInSameRoom(this.client.id) ? I`In this room` : I`Listen Together`,
       onActive: () => this.handleTogether(),
     });
     this.ensureDom();

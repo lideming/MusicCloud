@@ -850,7 +850,12 @@ test("music delay is provisional until a second capture verifies actual playback
   assert.equal(h.listenTogether.calibrationStatus.phase, "done");
   h.listenTogether.runDriftCheck();
   assert.equal(h.audio.playbackRate, 1, "PLL must retain the original 180ms media phase");
-  h.audio.currentTime += 0.1;
+  // Small media-clock reporting jitter must not nudge playbackRate away from 1.0 after calibration
+  h.audio.currentTime += 0.06;
+  h.listenTogether.runDriftCheck();
+  assert.equal(h.audio.playbackRate, 1);
+  // Genuine drift beyond the calibrated deadband (150ms) still pulls playback back
+  h.audio.currentTime += 0.14;
   h.listenTogether.runDriftCheck();
   assert.ok(h.audio.playbackRate < 1);
   const again = await h.start();

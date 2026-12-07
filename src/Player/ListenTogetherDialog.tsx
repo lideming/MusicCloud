@@ -9,8 +9,10 @@ import {
   jsx,
 } from "../Infra/viewlib";
 import { I } from "../I18n/I18n";
-import { msgcli } from "../API/MessageClient";
+import { msgcli, ClientInfo } from "../API/MessageClient";
 import { user } from "../API/User";
+import { crossDevice } from "./CrossDevice";
+import { playerFX } from "./PlayerFX";
 import {
   listenTogether,
   LtMemberInfo,
@@ -32,9 +34,12 @@ export function initListenTogetherUI() {
 export class ListenTogetherDialog extends Dialog {
   private _compositionWatcher: TextCompositionWatcher | null = null;
   private _busy = false;
+  private _pendingClientIds = new Set<string>();
 
   private _refLobby = new Ref<HTMLElement>();
   private _refRoom = new Ref<HTMLElement>();
+  private _refLobbyDevicesCard = new Ref<HTMLElement>();
+  private _lobbyDevicesContainer = new View({ tag: "div.lt-device-list" });
   private _refJoinInput = new Ref<HTMLInputElement>();
   private _refLobbyError = new Ref<HTMLElement>();
 
@@ -47,8 +52,12 @@ export class ListenTogetherDialog extends Dialog {
   private _refPrivateNotice = new Ref<HTMLElement>();
   private _refMembersLabel = new Ref<HTMLElement>();
   private _membersContainer = new View({ tag: "div.lt-member-list" });
+  private _refAddDevicesSection = new Ref<HTMLElement>();
+  private _roomDevicesContainer = new View({ tag: "div.lt-device-list" });
+  private _refRoomError = new Ref<HTMLElement>();
 
   private _refCalibStatus = new Ref<HTMLElement>();
+  private _refSpeaker = new Ref<HTMLSelectElement>();
   private _refTrimRow = new Ref<HTMLElement>();
   private _refTrimSlider = new Ref<HTMLInputElement>();
   private _refTrimValue = new Ref<HTMLElement>();
@@ -100,6 +109,10 @@ export class ListenTogetherDialog extends Dialog {
 
     this.addContent(
       <div ref={this._refLobby} class="lt-lobby">
+        <div ref={this._refLobbyDevicesCard} class="lt-card" hidden>
+          <div class="lt-section-label">{() => I`My online devices`}</div>
+          {this._lobbyDevicesContainer}
+        </div>
         <div class="lt-card">
           <div class="lt-hint">
             {() => I`Listen to the same music in sync with friends or across devices.`}
@@ -159,6 +172,11 @@ export class ListenTogetherDialog extends Dialog {
         <div class="lt-card">
           <div ref={this._refMembersLabel} class="lt-section-label"></div>
           {this._membersContainer}
+          <div ref={this._refAddDevicesSection} class="lt-add-devices" hidden>
+            <div class="lt-section-label">{() => I`Add another device`}</div>
+            {this._roomDevicesContainer}
+          </div>
+          <div ref={this._refRoomError} class="lt-error" hidden></div>
         </div>
 
         <div class="lt-card lt-calib-card">
@@ -191,6 +209,14 @@ export class ListenTogetherDialog extends Dialog {
               0 ms
             </span>
           </div>
+          <label class="lt-speaker-row" hidden={playerFX.isNativeAudioBypass}>
+            <span class="lt-speaker-label">{() => I`Speaker output`}</span>
+            <select ref={this._refSpeaker}>
+              <option value="stereo">{() => I`Stereo`}</option>
+              <option value="left">{() => I`Left channel`}</option>
+              <option value="right">{() => I`Right channel`}</option>
+            </select>
+          </label>
         </div>
       </div>,
     );
@@ -208,6 +234,14 @@ export class ListenTogetherDialog extends Dialog {
 
     const auto = this._refAuto.value!;
     auto.addEventListener("change", () => void listenTogether.setAutomaticCalibration(auto.checked));
+    const speaker = this._refSpeaker.value!;
+    speaker.value = playerFX.speakerChannel;
+    speaker.addEventListener("change", () => {
+      const value = speaker.value;
+      if (value === "left" || value === "right" || value === "stereo") {
+        playerFX.setSpeakerChannel(value);
+      }
+    });
     const trimSlider = this._refTrimSlider.value!;
     trimSlider.addEventListener("input", () => {
       const val = Number(trimSlider.value);
@@ -230,6 +264,7 @@ export class ListenTogetherDialog extends Dialog {
   private handleShown() {
     listenTogether.onRoomChanged.add(this._onChangedCb);
     listenTogether.onCalibrationChanged.add(this._onChangedCb);
+    crossDevice.onClientsChanged.add(this._onChangedCb);
     if (
       listenTogether.pendingJoinRoomId &&
       this._refJoinInput.value &&
@@ -238,18 +273,64 @@ export class ListenTogetherDialog extends Dialog {
       this._refJoinInput.value.value = listenTogether.pendingJoinRoomId;
     }
     this.setLobbyError("");
+    this.setRoomError("");
     this.renderAll();
+    crossDevice.refreshClients().catch(() => {});
   }
 
   private handleClosed() {
     listenTogether.onRoomChanged.remove(this._onChangedCb);
     listenTogether.onCalibrationChanged.remove(this._onChangedCb);
+    crossDevice.onClientsChanged.remove(this._onChangedCb);
   }
 
   private setLobbyError(text: string) {
     if (!this._refLobbyError.value) return;
     this._refLobbyError.value.textContent = text;
     this._refLobbyError.value.hidden = !text;
+  }
+
+  private setRoomError(text: string) {
+    if (!this._refRoomError.value) return;
+    this._refRoomError.value.textContent = text;
+    this._refRoomError.value.hidden = !text;
+  }
+
+  private async handleAddDevice(client: ClientInfo) {
+    if (this._pendingClientIds.has(client.id)) return;
+    this._pendingClientIds.add(client.id);
+    this.setLobbyError("");
+    this.setRoomError("");
+    this.renderAll();
+    try {
+      const res = await listenTogether.addSameAccountDevice(client.id);
+      if (!res.ok) {
+        const msg = listenTogether.formatSameAccountError(res.error, client.name);
+        if (listenTogether.inRoom) this.setRoomError(msg);
+        else this.setLobbyError(msg);
+      }
+    } finally {
+      this._pendingClientIds.delete(client.id);
+      this.renderAll();
+    }
+  }
+
+  private async handleRemoveDevice(member: LtMemberInfo) {
+    if (this._pendingClientIds.has(member.clientId)) return;
+    this._pendingClientIds.add(member.clientId);
+    this.setRoomError("");
+    this.renderAll();
+    try {
+      const res = await listenTogether.removeSameAccountDevice(member.clientId);
+      if (!res.ok) {
+        this.setRoomError(
+          listenTogether.formatSameAccountError(res.error, member.clientName),
+        );
+      }
+    } finally {
+      this._pendingClientIds.delete(member.clientId);
+      this.renderAll();
+    }
   }
 
   private async handleCreate() {
@@ -394,7 +475,14 @@ export class ListenTogetherDialog extends Dialog {
     this._btnCreate.updateWith({ disabled: this._busy });
     this._btnJoin.updateWith({ disabled: this._busy });
 
-    if (!room) return;
+    if (!room) {
+      const others = crossDevice.otherClients;
+      if (this._refLobbyDevicesCard.value) {
+        this._refLobbyDevicesCard.value.hidden = others.length === 0;
+      }
+      this.renderDeviceChoices(this._lobbyDevicesContainer, others, false);
+      return;
+    }
 
     if (this._refRoomCode.value) {
       this._refRoomCode.value.textContent = room.roomId;
@@ -444,6 +532,14 @@ export class ListenTogetherDialog extends Dialog {
     }
     this.renderMembers(room.members, Boolean(room.calibratedAt), isHost);
 
+    const availableOthers = crossDevice.otherClients.filter(
+      (c) => !room.members.some((m) => m.clientId === c.id),
+    );
+    if (this._refAddDevicesSection.value) {
+      this._refAddDevicesSection.value.hidden = availableOthers.length === 0;
+    }
+    this.renderDeviceChoices(this._roomDevicesContainer, availableOthers, true);
+
     // Acoustic calibration section
     const calibrated = listenTogether.isCalibrated;
     const status = this.formatCalibrationStatus(listenTogether.calibrationStatus);
@@ -471,6 +567,51 @@ export class ListenTogetherDialog extends Dialog {
       this._refTrimSlider.value.value = value;
       this._refTrimValue.value.textContent = `${trim > 0 ? "+" : ""}${trim} ms`;
     }
+    if (this._refSpeaker.value) {
+      this._refSpeaker.value.value = playerFX.speakerChannel;
+    }
+  }
+
+  private formatDeviceMeta(client: ClientInfo): string {
+    const p = client.playing;
+    if (!p || !p.trackid) return I`Idle`;
+    const title = p.trackName || `#${p.trackid}`;
+    return p.paused ? `${title} · ${I`Paused`}` : `${title} · ${I`Playing`}`;
+  }
+
+  private renderDeviceChoices(
+    container: View,
+    clients: ClientInfo[],
+    inRoom: boolean,
+  ) {
+    container.removeAllView();
+    for (const client of clients) {
+      const pending = this._pendingClientIds.has(client.id);
+      const btn = new ButtonView({
+        text: () =>
+          pending
+            ? I`Connecting...`
+            : inRoom
+              ? I`Add`
+              : I`Listen Together`,
+        type: "inline",
+        disabled: pending,
+        onActive: () => void this.handleAddDevice(client),
+      });
+      if (!inRoom) btn.toggleClass("btn-primary", true);
+      const row = new View(
+        (
+          <div class="lt-device-row">
+            <div class="lt-device-info">
+              <div class="lt-member-name">{client.name}</div>
+              <div class="lt-device-meta">{this.formatDeviceMeta(client)}</div>
+            </div>
+            <div class="lt-member-right">{btn}</div>
+          </div>
+        ),
+      );
+      container.appendView(row);
+    }
   }
 
   private renderMembers(
@@ -480,10 +621,12 @@ export class ListenTogetherDialog extends Dialog {
   ) {
     this._membersContainer.removeAllView();
     const selfId = msgcli.clientId;
+    const selfUserId = user.info.id;
     const selfUsername = user.info.username;
 
     for (const member of members) {
       const isSelf = member.clientId === selfId;
+      const isOwnOtherDevice = !isSelf && selfUserId > 0 && member.userId === selfUserId;
       const showUser =
         member.username && member.username !== selfUsername ? member.username : "";
       const delayText = calibrated
@@ -500,6 +643,14 @@ export class ListenTogetherDialog extends Dialog {
               onActive: () => void listenTogether.transferHost(member.clientId),
             })
           : null;
+      const btnRemove = isOwnOtherDevice
+        ? new ButtonView({
+            text: () => I`Remove`,
+            type: "inline",
+            disabled: this._pendingClientIds.has(member.clientId),
+            onActive: () => void this.handleRemoveDevice(member),
+          })
+        : null;
 
       const mainChildren: any[] = [
         <span class="lt-member-name">
@@ -526,6 +677,9 @@ export class ListenTogetherDialog extends Dialog {
       }
       if (btnTransfer) {
         rightChildren.push(btnTransfer);
+      }
+      if (btnRemove) {
+        rightChildren.push(btnRemove);
       }
 
       const row = new View(

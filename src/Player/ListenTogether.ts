@@ -84,9 +84,9 @@ interface AutoCalibration {
 }
 
 const DRIFT_INTERVAL_NORMAL_MS = 1000;
-const DRIFT_INTERVAL_CALIBRATED_MS = 300;
+const DRIFT_INTERVAL_CALIBRATED_MS = 1000;
 const DRIFT_DEADBAND_NORMAL_SEC = 0.25;
-const DRIFT_DEADBAND_CALIBRATED_SEC = 0.025;
+const DRIFT_DEADBAND_CALIBRATED_SEC = 0.15;
 const DRIFT_SEEK_THRESHOLD_SEC = 1.5;
 const MANUAL_TRIM_LIMIT_MS = 100;
 
@@ -197,6 +197,29 @@ export const listenTogether = new (class ListenTogether {
 
   get isCalibrating(): boolean {
     return !!this._music;
+  }
+
+  isInSameRoom(clientId: string): boolean {
+    return Boolean(this.room?.members.some((m) => m.clientId === clientId));
+  }
+
+  formatSameAccountError(error?: string, targetName?: string): string {
+    switch (error) {
+      case "unknownCmd":
+        return I`Server needs an update to add devices directly.`;
+      case "client_unsupported":
+        return targetName
+          ? I`Refresh MusicCloud on "${targetName}" to use Listen Together.`
+          : I`Refresh MusicCloud on that device to use Listen Together.`;
+      case "client_not_found":
+        return I`Device is no longer online.`;
+      case "already_in_room":
+        return I`That device is already in another room.`;
+      case "not_connected":
+        return I`Not connected to server.`;
+      default:
+        return I`Failed to update room devices.`;
+    }
   }
 
   get canStartAcousticCalibration(): boolean {
@@ -432,16 +455,14 @@ export const listenTogether = new (class ListenTogether {
 
   async joinRoom(
     roomIdOrUrl: string,
-    onlyIfFree = false,
   ): Promise<{ ok: boolean; room?: LtRoomSnapshot; error?: string }> {
     const roomId = parseRoomId(roomIdOrUrl);
     if (!roomId) {
       return { ok: false, error: "invalid_room_id" };
     }
     if (this.room?.roomId === roomId) return { ok: true, room: this.room };
-    if (onlyIfFree && this.room) return { ok: false, error: "already_in_room" };
     if (!msgcli.connected || msgcli.loginState !== "done") {
-      if (!onlyIfFree) this.pendingJoinRoomId = roomId;
+      this.pendingJoinRoomId = roomId;
       return { ok: false, error: "not_connected" };
     }
 
@@ -449,7 +470,6 @@ export const listenTogether = new (class ListenTogether {
     const ans = await msgcli.sendQueryAsync({
       cmd: "lt.join",
       roomId,
-      ...(onlyIfFree ? { onlyIfFree: true } : {}),
     });
     if (ans.resp !== "ok" || !ans.room) {
       return { ok: false, error: ans.reason || ans.resp || "failed" };
@@ -466,6 +486,71 @@ export const listenTogether = new (class ListenTogether {
     if (ans.room.state) {
       await this.applyRemoteState(ans.room.state, true);
     }
+    return { ok: true, room: ans.room };
+  }
+
+  async addSameAccountDevice(
+    targetClientId: string,
+  ): Promise<{ ok: boolean; room?: LtRoomSnapshot; error?: string }> {
+    if (!targetClientId) return { ok: false, error: "bad_arg" };
+    if (this.isInSameRoom(targetClientId)) return { ok: true, room: this.room! };
+    if (!msgcli.connected || msgcli.loginState !== "done") {
+      return { ok: false, error: "not_connected" };
+    }
+
+    const initialState = !this.inRoom ? this.buildCurrentPlaybackPayload() : null;
+    const ans = await msgcli.sendQueryAsync({
+      cmd: "lt.addClient",
+      targetClientId,
+      ...(!this.inRoom ? { controlMode: "host" as const } : {}),
+      ...(initialState?.nowPlaying ? { initialState } : {}),
+    });
+    if (ans.resp !== "ok" || !ans.room) {
+      return { ok: false, error: ans.reason || ans.resp || "failed" };
+    }
+
+    const room: LtRoomSnapshot = ans.room;
+    if (this.room?.roomId !== room.roomId) {
+      this.enterRoom(room);
+      void msgcli
+        .syncClock(5)
+        .then(() => {
+          if (this.inRoom) this.runDriftCheck();
+        })
+        .catch(() => {});
+      if (room.state) {
+        if (room.state.updatedByClientId === msgcli.clientId) {
+          this._lastAppliedRevision = Math.max(
+            this._lastAppliedRevision,
+            room.state.revision,
+          );
+        } else {
+          await this.applyRemoteState(room.state, true);
+        }
+      }
+    } else {
+      this.room = room;
+      this.onRoomChanged.invoke();
+    }
+    return { ok: true, room };
+  }
+
+  async removeSameAccountDevice(
+    targetClientId: string,
+  ): Promise<{ ok: boolean; room?: LtRoomSnapshot; error?: string }> {
+    if (!targetClientId) return { ok: false, error: "bad_arg" };
+    if (!this.inRoom || !msgcli.connected || msgcli.loginState !== "done") {
+      return { ok: false, error: "not_connected" };
+    }
+    const ans = await msgcli.sendQueryAsync({
+      cmd: "lt.removeClient",
+      targetClientId,
+    });
+    if (ans.resp !== "ok" || !ans.room) {
+      return { ok: false, error: ans.reason || ans.resp || "failed" };
+    }
+    this.room = ans.room;
+    this.onRoomChanged.invoke();
     return { ok: true, room: ans.room };
   }
 
@@ -876,10 +961,41 @@ export const listenTogether = new (class ListenTogether {
 
   private handleRoomUpdated(ev: LtRoomUpdatedEvent) {
     if (!ev || !ev.room) return;
-    if (!this.inRoom || this.room!.roomId !== ev.room.roomId) return;
+    if (!this.inRoom) {
+      const joinedSelf =
+        Boolean(msgcli.clientId) &&
+        ev.room.members.some((m) => m.clientId === msgcli.clientId);
+      if (!joinedSelf) return;
+      this.enterRoom(ev.room);
+      void msgcli
+        .syncClock(5)
+        .then(() => {
+          if (this.inRoom) this.runDriftCheck();
+        })
+        .catch(() => {});
+      if (ev.room.state) {
+        if (ev.room.state.updatedByClientId === msgcli.clientId) {
+          this._lastAppliedRevision = Math.max(
+            this._lastAppliedRevision,
+            ev.room.state.revision,
+          );
+        } else {
+          void this.applyRemoteState(ev.room.state, true);
+        }
+      }
+      return;
+    }
+    if (this.room!.roomId !== ev.room.roomId) return;
 
     const stillMember = !msgcli.clientId || ev.room.members.some((m) => m.clientId === msgcli.clientId);
     if (!stillMember) {
+      if (
+        this.room!.state?.trackid &&
+        playerCore.track?.id === this.room!.state.trackid &&
+        playerCore.isPlaying
+      ) {
+        playerCore.pause();
+      }
       this.clearRoomState();
       return;
     }
@@ -1287,8 +1403,11 @@ export const listenTogether = new (class ListenTogether {
     this.releaseMusic();
     this.manualTrimMs = 0; // absorbed into this round's measured absolute delay
     playerFX.setSyncDelayMs(this.effectiveSyncDelayMs);
+    const cur = playerCore.currentTime;
     this._verifiedMediaBias =
-      playerCore.currentTime - estimateLtPosition(this.room.state, msgcli.getServerNow());
+      typeof cur === "number" && Number.isFinite(cur)
+        ? cur - estimateLtPosition(this.room.state, msgcli.getServerNow())
+        : 0;
     this.setCalibrationStatus({
       phase: "done",
       detectedCount: run.clients.length,
