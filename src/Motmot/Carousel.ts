@@ -19,10 +19,13 @@ export class Carousel {
     const slot =
       this.key + ":item:" + id + (this.seen.has(id) ? ":" + index : "");
     this.seen.add(id);
-    const dy = motion.to(slot, y) - y;
+    // Keep the label and its hit target in the same lane while the order
+    // changes. Swapping full-height rows would briefly put both actions under
+    // the same pointer (notably when history moves the chosen song to #1).
+    const settle = (delta: number) => Math.round(9 * Math.tanh(delta / 35));
     return {
-      x: x + Math.round(motion.to(slot + ":x", x) - x),
-      y: this.top + y + Math.round(dy),
+      x: x + settle(motion.to(slot + ":x", x) - x),
+      y: this.top + y + settle(motion.to(slot, y) - y),
     };
   }
   selection(x: number, y: number, w: number, h: number, radius: number) {
