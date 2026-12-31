@@ -7,6 +7,8 @@ import serve from "rollup-plugin-serve";
 
 import { promisify } from "util";
 import { exec } from "child_process";
+import { fileURLToPath } from "node:url";
+import { resolve as resolvePath } from "node:path";
 
 import packageJson from "./package.json" with { type: "json" };
 
@@ -14,18 +16,41 @@ const production = !process.env.ROLLUP_WATCH;
 
 const execAsync = promisify(exec);
 
+// The regular UMD entries never resolve or inline experimental modules.
+const motmotNodeModules = fileURLToPath(
+  new URL("./.motmot/node_modules/", import.meta.url),
+);
+const inspector = process.env.MOTMOT_INSPECTOR !== "0";
+const motmotSource = {
+  name: "motmot-source",
+  resolveId(id) {
+    if (id === "./Inspector" && !inspector) return "\0inspector-off";
+    if (id === "motmot/inspector")
+      return resolvePath(motmotNodeModules, "motmot/dist/inspector/index.js");
+    const pkg = id === "motmot/core" ? "motmot" : id;
+    if (["motmot", "motmot-ui", "motmot-text", "motmot-layout"].includes(pkg))
+      return resolvePath(motmotNodeModules, pkg, "dist/index.js");
+  },
+  // Omit the entire adapter, including its import and annotation calls.
+  load(id) {
+    if (id === "\0inspector-off")
+      return "export const regions = undefined, setupInspector = undefined;";
+  },
+};
+
 const basicPlugins = () => [
   buildInfo(),
   resolve(),
   typescript({ sourceMap: true, inlineSources: true }),
 ];
 
-const styleLoader = () => postcss({
-  inject: false,
-  use: {
-    less: { javascriptEnabled: true },
-  },
-});
+const styleLoader = () =>
+  postcss({
+    inject: false,
+    use: {
+      less: { javascriptEnabled: true },
+    },
+  });
 
 const umdOutput = (path, umdName = undefined) => ({
   file: `./dist/${path}.js`,
@@ -51,7 +76,7 @@ const rollupConfig = (args) => {
     ...["main", "bundle"].map(
       (id) =>
         buildFor(id) && {
-          input: "./src/main.ts",
+          input: "./src/browser.ts",
           output: umdOutput(id, "mcloud"),
           external: id === "main" ? ["@yuuza/webfx"] : [],
           plugins: [
@@ -59,25 +84,41 @@ const rollupConfig = (args) => {
             textLoader(),
             jsonLoader(),
             styleLoader(),
-            copy({
-              targets: [
-                {
-                  src: ["index.html", "resources/overlay.html"],
-                  dest: "./dist/",
-                  transform: (content, path) =>
-                    content.toString().replace("{{BUILD_DATE}}", _buildDate),
-                },
-                {
-                  src: ["resources/app_icon.svg", "resources/manifest.json"],
-                  dest: "./dist/resources/",
-                },
-              ],
-            }),
-            ...(id === "bundle" && !production ? [serve('dist')] : []),
+            id === "bundle" &&
+              copy({
+                targets: [
+                  {
+                    src: ["index.html", "resources/overlay.html"],
+                    dest: "./dist/",
+                    transform: (content, path) =>
+                      content.toString().replace("{{BUILD_DATE}}", _buildDate),
+                  },
+                  {
+                    src: ["resources/app_icon.svg", "resources/manifest.json"],
+                    dest: "./dist/resources/",
+                  },
+                ],
+              }),
+            ...(id === "bundle" && !production ? [serve("dist")] : []),
           ],
           context: "window",
         },
     ),
+    buildFor("bundle") && {
+      input: "./src/Motmot/main.ts",
+      output: {
+        ...umdOutput("motmot.bundle", "mcloud"),
+        inlineDynamicImports: true,
+      },
+      plugins: [
+        motmotSource,
+        ...basicPlugins(),
+        textLoader(),
+        jsonLoader(),
+        styleLoader(),
+      ],
+      context: "window",
+    },
     buildFor("sw") && {
       input: "./src/ServiceWorker/sw.ts",
       output: umdOutput("sw.bundle"),

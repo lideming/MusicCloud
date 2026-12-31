@@ -42,9 +42,11 @@ views.SidebarItem.prototype.bindContentView = function (
 const backgroundView = new View({ tag: "div.content-bg" });
 const mainContainer = new MainContainer();
 const bottomBar = new BottomBar();
-mountView(document.body, backgroundView);
-mountView(document.body, mainContainer);
-mountView(document.body, bottomBar);
+if (!window["preload"]?.motmot) {
+  mountView(document.body, backgroundView);
+  mountView(document.body, mainContainer);
+  mountView(document.body, bottomBar);
+}
 
 import { router } from "./Router";
 import {

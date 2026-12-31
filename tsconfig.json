@@ -1,11 +1,17 @@
 {
   "include": ["./src"],
   "compilerOptions": {
-    "module": "ES2015",
+    "module": "ES2020",
     "target": "ES2017",
     "lib": ["DOM", "ES2017"],
     "types": ["./src/textfile"],
     "moduleResolution": "Node",
+    "baseUrl": ".",
+    "paths": {
+      "motmot/core": [".motmot/node_modules/motmot/dist/index"],
+      "motmot/inspector": [".motmot/node_modules/motmot/dist/inspector/index"],
+      "motmot-*": [".motmot/node_modules/motmot-*/dist/index"]
+    },
     "jsx": "react",
     "jsxFactory": "jsx",
     "sourceMap": true,

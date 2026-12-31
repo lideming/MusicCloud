@@ -122,6 +122,8 @@
         ["Settings", "设置", "設定"],
         ["UI color:", "界面色彩：", "UIの色："],
         ["Renderer:", "渲染器：", "レンダラー："],
+        ["Motmot (experimental):", "Motmot 实验模式：", "Motmot 実験モード："],
+        ["Enable & reload", "开启并刷新", "有効にして再読込"],
         ["Browser DOM", "浏览器 DOM", "ブラウザー DOM"],
         ["Canvas", "Canvas", "Canvas"],
         ["UI style:", "界面样式：", "UIのスタイル："],

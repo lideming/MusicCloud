@@ -39,7 +39,7 @@ export const plugins = new (class Plugins {
   }
 
   async getUserPlugins() {
-    return (await this.userPluginList.get()).plugins;
+    return (await this.userPluginList.get())?.plugins ?? [];
   }
 
   getLoadedPlugins() {

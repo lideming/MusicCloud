@@ -73,6 +73,7 @@
     <script>
       (function () {
         var preload = (window.preload = {
+          motmot: localStorage.getItem("mcloud-motmot") === "1",
           jsLoaded: false,
           preLoginTask: null,
           inputToken: null,
@@ -95,7 +96,7 @@
           },
         });
 
-        window.addEventListener("DOMContentLoaded", function () {
+        preload.applyTheme = function () {
           // Set the theme ASAP to avoid blinking in dark mode
           const themeColor = (
             localStorage.getItem("mcloud-theme") || "auto"
@@ -108,7 +109,7 @@
             document.body.classList.add("dark");
             document.getElementById("meta-theme-color").content = "black";
           }
-        });
+        };
 
         var onerror = function (e) {
           const p = document.createElement("p");
@@ -131,40 +132,43 @@
           // Make it about 1 RTT + 50 ms (script download + execution time) faster.
           var strLogin = localStorage.getItem("mcloud-login");
           if (!strLogin) return;
-          var login = JSON.parse(strLogin);
+          try {
+            var login = JSON.parse(strLogin);
+          } catch { return; }
           if (!login || !login.token || !login.lastBaseUrl) return;
-          preload.preLoginTask = fetch(login.lastBaseUrl + "users/me", {
+          preload.preLoginTask = preload.fetchUser(login.lastBaseUrl, login.token);
+        };
+        preload.fetchUser = function (base, token) {
+          const controller = preload.motmot ? new AbortController() : null;
+          const timeout = controller && setTimeout(() => controller.abort(), 8000);
+          const task = fetch(base + "users/me", {
             credentials: "same-origin",
             headers: {
-              Authorization: "Bearer " + login.token,
+              Authorization: "Bearer " + token,
               "Cache-Control": "no-store",
             },
+            signal: controller?.signal,
           }).then(function (resp) {
-            if (!resp.ok) {
-              throw new Error("HTTP status " + resp.status);
-            }
+            if (!resp.ok) throw new Error("HTTP status " + resp.status);
             return resp.json();
-          });
+          }).finally(() => clearTimeout(timeout));
+          // The request can fail before either entry starts awaiting it.
+          task.catch(() => {});
+          return task;
         };
 
         handleToken();
-        preLogin();
+        if (!preload.inputToken) preLogin();
       })();
     </script>
     <!-- End of preload style and script -->
-    <script
-      src="bundle.js?v={{BUILD_DATE}}"
-      onload="window.preload && preload.onJsLoad()"
-      defer
-      async
-    ></script>
   </head>
 
   <body>
     <div id="preload-overlay" lang="en">
       <h1>MusicCloud</h1>
       <div id="preload-progress-bar">
-        <div id="preload-progress-bar-fill" />
+        <div id="preload-progress-bar-fill"></div>
       </div>
       <div id="preload-infos" style="min-height: 100px">
         <p class="info">Loading app...</p>
@@ -173,5 +177,30 @@
         <p>JavaScript is required to run this application.</p>
       </noscript>
     </div>
+    <script>
+      // Pick exactly one UMD entry. Both publish the same window.mcloud API.
+      (function load(preload) {
+        const script = document.createElement("script");
+        if (preload.motmot) {
+          script.onerror = () => {
+            localStorage.removeItem("mcloud-motmot");
+            preload.motmot = false;
+            load(preload);
+          };
+        } else {
+          preload.applyTheme();
+        }
+        script.onload = () => {
+          if (preload.motmot && !preload.jsLoaded) {
+            // E.g. an SPA host served HTML with HTTP 200. Reload to discard
+            // any partially executed modules before starting the regular UI.
+            localStorage.removeItem("mcloud-motmot");
+            location.reload();
+          } else preload.onJsLoad();
+        };
+        script.src = (preload.motmot ? "motmot.bundle.js" : "bundle.js") + "?v={{BUILD_DATE}}";
+        document.head.appendChild(script);
+      })(window.preload);
+    </script>
   </body>
 </html>

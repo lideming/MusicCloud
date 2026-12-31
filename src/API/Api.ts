@@ -188,7 +188,7 @@ export interface PostOptions extends FetchOptions {
 }
 
 export interface FetchOptions {
-  status?: number;
+  status?: number | false;
   auth?: string;
   cache?: boolean;
 }

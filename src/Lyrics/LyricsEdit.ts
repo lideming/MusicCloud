@@ -19,6 +19,10 @@ export const lyricsEdit = new (class {
   sidebarItem: SidebarItem;
   view: LyricsEditContentView;
   startEdit(track: Track, lyrics: string) {
+    if (window["preload"]?.motmot) {
+      router.nav(["editlyrics", String(track.id)]);
+      return;
+    }
     if (!this.view) {
       this.sidebarItem = new SidebarItem({ text: () => I`Edit Lyrics` });
       this.view = new LyricsEditContentView();

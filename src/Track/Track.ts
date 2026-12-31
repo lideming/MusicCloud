@@ -178,8 +178,11 @@ export class Track {
   async getLoudnessMap() {
     if (!this._loudmap) {
       this._loudmap = (async () => {
-        var resp = (await api.get(`tracks/${this.id}/loudnessmap`)) as Response;
-        if (!resp.ok) return null;
+        // An unavailable map is optional for both normalization and seeking.
+        const resp = await api.get<Response>(`tracks/${this.id}/loudnessmap`, {
+          status: false,
+        });
+        if (!resp?.ok) return null;
         var ab = await resp.arrayBuffer();
         return (this._loudmap = new Uint8Array(ab));
       })();

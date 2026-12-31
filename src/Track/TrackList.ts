@@ -108,6 +108,7 @@ export class TrackList {
       visibility: 0,
     });
   }
+  onLoaded?: () => void;
   loadFromGetResult(obj: Api.TrackListGet) {
     this.loadInfo(obj);
     this.onInfoChanged();
@@ -128,6 +129,7 @@ export class TrackList {
     })().updateOrRebuildAll(obj.tracks);
     this.updateTracksState();
     this.contentView?.updateView();
+    this.onLoaded?.();
     if (this.listView) this.listView.slowlyLoad(1, 30);
     return this;
   }
@@ -187,7 +189,7 @@ export class TrackList {
   }
   put() {
     if (this.putDelaying) return this.putDelaying;
-    this.putDelaying = this.putCore();
+    return (this.putDelaying = this.putCore());
   }
   putDelaying: Promise<void> | null = null;
   putInProgress: Promise<void> | null = null;
@@ -246,6 +248,7 @@ export class TrackList {
       throw err;
     }
     if (!this.eventListening && this.apiid != null) {
+      this.eventListening = true;
       msgcli.listenEvent(
         "l-" + this.apiid,
         (data) => {

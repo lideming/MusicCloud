@@ -16,6 +16,7 @@ import {
   TextView,
 } from "@yuuza/webfx";
 import { settings } from "./Settings";
+import { setMotmotMode } from "./Interface";
 import { api } from "../API/Api";
 import { PluginsUI } from "../Plugins/pluginsUI";
 import { serviceWorkerClient } from "../ServiceWorker/client";
@@ -167,6 +168,20 @@ class SettingsDialog extends Dialog {
         >
           <RadioOption value="dom">{() => I`Browser DOM`}</RadioOption>
           <RadioOption value="canvas">{() => I`Canvas`}</RadioOption>
+        </RadioContainer>
+      </SettingItem>,
+    );
+
+    this.addContent(
+      <SettingItem label={() => I`Motmot (experimental):`}>
+        <RadioContainer
+          currentValue={false}
+          onCurrentChange={(option) => {
+            if (option.value) setMotmotMode(true);
+          }}
+        >
+          <RadioOption value={false}>{() => I`disabled`}</RadioOption>
+          <RadioOption value={true}>{() => I`Enable & reload`}</RadioOption>
         </RadioContainer>
       </SettingItem>,
     );

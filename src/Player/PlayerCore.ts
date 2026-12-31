@@ -520,6 +520,7 @@ export const playerCore = new (class PlayerCore {
   async play() {
     await this.playWithResult();
   }
+  onPlayGesture?: () => void;
   async playWithResult(): Promise<PlayResult> {
     const playRequest = ++this._playRequest;
     const ct = this._loadct;
@@ -529,7 +530,7 @@ export const playerCore = new (class PlayerCore {
       if (this.volumeByGainNode || (!playerFX.isNativeAudioBypass && (this.siPlayer.data.speakerChannel === "left" || this.siPlayer.data.speakerChannel === "right"))) {
         if (!playerFX.webAudioInited) playerFX.initWebAudio();
         playerFX.resumeWebAudio();
-      }
+      } else this.onPlayGesture?.();
       await this.ensureLoaded();
       if (ct.cancelled || playRequest !== this._playRequest || !this.track) {
         return { ok: false, error: "cancelled" };

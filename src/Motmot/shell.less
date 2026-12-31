@@ -1,0 +1,93 @@
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #fcfaf6;
+}
+#music {
+  position: fixed;
+  left: env(safe-area-inset-left);
+  top: env(safe-area-inset-top);
+  width: calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right));
+  height: calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  touch-action: none;
+  outline: none;
+}
+#preload-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+  font:
+    14px Arial,
+    sans-serif;
+  background:
+    radial-gradient(circle 80vw at 10% 4%, #f9ceac, transparent), #fcfaf6;
+  color: #222320;
+  transition: opacity 160ms ease-out;
+}
+#preload-overlay.ready {
+  opacity: 0;
+  pointer-events: none;
+}
+#preload-overlay h1 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  font-size: 24px;
+}
+#preload-overlay svg {
+  background: #c94726;
+  border-radius: 14px;
+}
+#preload-progress-bar {
+  margin: 25px 0 12px;
+  width: 196px;
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #f2ddd1;
+}
+#preload-progress-bar-fill {
+  width: 12%;
+  height: 100%;
+  background: #c94726;
+  transition: width 140ms ease-out;
+}
+#preload-infos {
+  min-height: 24px;
+  color: #686963;
+}
+#preload-infos .error {
+  color: #a43923;
+}
+#preload-actions {
+  min-height: 46px;
+  margin-top: 8px;
+}
+#preload-actions button {
+  border: 0;
+  border-radius: 14px;
+  padding: 12px 16px;
+  color: #ad3a1b;
+  font:
+    600 14px Arial,
+    sans-serif;
+  background: transparent;
+  cursor: pointer;
+}
+#preload-actions button:hover {
+  background: #fff8;
+}
+@media (prefers-reduced-motion: reduce) {
+  #preload-overlay,
+  #preload-progress-bar-fill {
+    transition: none;
+  }
+}

@@ -21,6 +21,13 @@ You can easily [run your own MusicCloud instance in Docker](https://github.com/l
 - Login with OpenID Connect
 - More in [TODO](https://github.com/lideming/MusicCloud/projects/1)
 
+## Experimental Motmot interface
+
+In Settings, choose **Motmot (experimental) → Enable & reload**. To return to
+webfx, turn off Motmot in Settings (also available before signing in). Both
+changes reload the page. Your account, server, language and webfx renderer
+preference are retained. Use webfx for OpenID Connect and webfx UI plugins.
+
 ## Configure Build
 
 Modify `src/Settings/Settings.ts` for API location, debug options etc.
@@ -47,9 +54,21 @@ Start the building process:
 pnpm build
 ```
 
+Build and watch run `scripts/setup-motmot.mjs` to fetch and compile pinned
+framework sources in `.motmot/` using Git. For a standalone `build:bundle` or
+type check, run `pnpm setup:motmot` first. Set `MOTMOT_INSPECTOR=0` at build
+time to omit Inspector from the experimental entry (otherwise Ctrl+Shift+F8).
+
+For the browser regressions, install Chromium with `pnpm exec playwright install chromium`
+and run `node --test tests/motmot*.test.cjs tests/rhythm*.test.cjs tests/track-actions.test.cjs`.
+
 ## Deploy
 
 Copy `dist/*` to the static website folder (see `staticdir` in [server side configration](https://github.com/lideming/MusicCloudServer/blob/master/appsettings.json)).
+
+Deploy `index.html`, `bundle.js` and `motmot.bundle.js` together. Each page loads
+one versioned entry relative to `index.html`. Regular sessions load only
+`bundle.js`; a missing experimental entry switches the browser back to webfx.
 
 ## Reusable Components
 

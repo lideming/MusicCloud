@@ -64,16 +64,39 @@ export const user = new (class User {
   isApiReady = false;
   loggingin: Promise<void> | null = null;
   pendingInfo: User["info"] | null = null;
+  onStateChanged = new Callbacks<Action>();
+  private _loginSeq = 0;
+  /** Ignore the in-flight login/auto-login result (e.g. before switching servers). */
+  cancelPendingLogin() {
+    ++this._loginSeq;
+    this.loggingin = null;
+    this.pendingInfo = null;
+    this.isApiReady = false;
+    api.defaultAuth = null;
+    if (this.state === "logging") this.setState("none");
+  }
+  private shell?: typeof import("../Motmot/Login");
+  get restoringQueue() {
+    return this.shell?.restoringQueue() ?? false;
+  }
   setState(state: User["state"]) {
     this.state = state;
-    ui.sidebarLogin.update();
+    if (this.shell) this.onStateChanged.invoke();
+    else ui.sidebarLogin.update();
   }
-  init() {
+  init(shell?: User["shell"]) {
+    this.shell = shell;
     this.onApiReady.add(() => {
       this.isApiReady = true;
       console.info("[User] api ready.");
     });
     playerCore.onTrackChanged.add(() => this.playingTrackChanged());
+    if (shell) {
+      shell.restoreSession(api.baseUrl)?.catch((e) => {
+        Toast.show(e instanceof Error ? e.message : String(e), 5000);
+      });
+      return;
+    }
     const preLogin = window["preload"]?.preLoginTask;
     if (window["preload"]?.["inputToken"]) {
       this.info.token = window["preload"]["inputToken"];
@@ -133,6 +156,7 @@ export const user = new (class User {
     preLogin?: Promise<Api.UserInfo>;
     isAutoLogin?: boolean;
   }) {
+    const seq = this._loginSeq;
     if (this.state !== "logged") this.setState("logging");
     this.isApiReady = false;
 
@@ -150,12 +174,14 @@ export const user = new (class User {
               info.username,
               false,
             );
+            if (seq !== this._loginSeq) return;
             const proof = await this.findProof(
               challenge,
               info.passwd!,
               difficulty,
             );
 
+            if (seq !== this._loginSeq) return;
             resp = await api.post<Api.UserInfo>({
               path: "users/me/login",
               obj: {
@@ -172,8 +198,18 @@ export const user = new (class User {
         } else {
           throw new Error("Unexpected login argument");
         }
+        if (seq !== this._loginSeq) return;
+        if (this.shell && (!resp?.id || !resp.username)) throw this.shell.invalidResponse();
       } catch (err) {
+        if (seq !== this._loginSeq) return;
         if (this.state !== "logged") this.setState("error");
+        if (this.shell) {
+          if (this.state !== "logged") {
+            api.defaultAuth = null;
+            this.isApiReady = false;
+          }
+          throw this.shell.loginFailure(err, arg.isAutoLogin);
+        }
         if (err.message === "invalid_proof")
           throw new Error(
             I`Failed to compute proof of work. Please try again.`,
@@ -182,7 +218,7 @@ export const user = new (class User {
           throw new Error(I`Username or password is not correct.`);
         throw err;
       } finally {
-        this.pendingInfo = null;
+        if (seq === this._loginSeq) this.pendingInfo = null;
       }
       await this.handleLoginResult(resp);
     })();
@@ -190,6 +226,7 @@ export const user = new (class User {
     await promise;
   }
   async register(info: Api.UserInfo) {
+    const seq = this._loginSeq;
     this.setState("logging");
     var promise = (async () => {
       try {
@@ -197,7 +234,9 @@ export const user = new (class User {
           info.username,
           true,
         );
+        if (seq !== this._loginSeq) return;
         const proof = await this.findProof(challenge, info.passwd!, difficulty);
+        if (seq !== this._loginSeq) return;
 
         const resp = await api.post<Api.UserInfo & { error?: string }>({
           path: "users/new",
@@ -208,7 +247,9 @@ export const user = new (class User {
           },
         });
 
+        if (seq !== this._loginSeq) return;
         if ("error" in resp) {
+          if (this.shell) throw new Error(resp.error);
           this.setState("error");
           if (resp.error === "dup_user")
             throw new Error(I`A user with the same username exists`);
@@ -220,10 +261,12 @@ export const user = new (class User {
             throw new Error(I`Invalid arguments provided`);
           throw new Error(resp.error);
         }
+        if (this.shell && (!resp.id || !resp.username)) throw this.shell.invalidResponse();
         await this.handleLoginResult(resp);
       } catch (error) {
+        if (seq !== this._loginSeq) return;
         if (this.state !== "logged") this.setState("error");
-        throw error;
+        throw this.shell ? this.shell.registerFailure(error) : error;
       }
     })();
     this.loggingin = promise;
@@ -231,7 +274,7 @@ export const user = new (class User {
   }
   async handleLoginResult(info: Api.UserInfo) {
     if (!info.username || !info.id) throw new Error(I`iNTernEL eRRoR`);
-    var switchingUser = this.info.username != info.username;
+    const switchingUser = this.shell && this.state === "logged" && this.info.username !== info.username;
     this.info.id = info.id;
     this.info.username = info.username;
     this.info.avatar = info.avatar ?? undefined;
@@ -243,20 +286,23 @@ export const user = new (class User {
 
     if (info.serverOptions) {
       const options = (this._serverOptions = info.serverOptions);
-      if (options.msg) Toast.show(I`Server: ` + options.msg, 3000);
+      if (!this.shell && options.msg) Toast.show(I`Server: ` + options.msg, 3000);
       api.storageUrlBase = options.storageUrlBase || "";
     }
 
     api.defaultAuth = this.getBearerAuth(this.info.token);
-    ui.sidebarLogin.update();
     this.setState("logged");
     this.loggingin = null;
+    if (switchingUser) {
+      window.setTimeout(() => location.reload(), 150);
+      return;
+    }
     this.onSwitchedUser.invoke(info);
     if (!this.isApiReady) this.onApiReady.invoke();
 
     if (info.playing && !playerCore.track) this.tryRestorePlaying(info.playing);
   }
-  async logout() {
+  async logout(options?: { reload?: boolean }) {
     if (this.info.token) {
       var toast = Toast.show(I`Logging out...`);
       try {
@@ -278,10 +324,16 @@ export const user = new (class User {
     this.role = undefined;
     this.siLogin.save();
     api.defaultAuth = null;
-    ui.content.setCurrent(null);
+    if (this.shell) {
+      playerCore.pause();
+      await playerCore.setTrack(null, false);
+      ++this._loginSeq;
+    } else ui.content.setCurrent(null);
     this.setState("none");
     this.loggingin = null;
     this.onSwitchedUser.invoke(null);
+    if (this.shell && options?.reload !== false)
+      window.setTimeout(() => location.reload(), 150);
   }
   async setListids(listids: number[]) {
     var obj: Api.UserInfo = {
@@ -331,6 +383,7 @@ export const user = new (class User {
 
   _ignore_track_once: Track | null = null;
   playingTrackChanged() {
+    if (this.shell && !api.defaultAuth) return;
     var track = playerCore.track;
     if (track && this._ignore_track_once === track) {
       this._ignore_track_once = null;
@@ -348,6 +401,7 @@ export const user = new (class User {
     );
   }
   async tryRestorePlaying(playing: Api.TrackLocation) {
+    if (this.shell) return this.shell.restorePlaying(playing);
     if (playing.trackid) {
       var tmpTrack: Track | null = null;
       if (playing.track) {
