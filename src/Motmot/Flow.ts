@@ -15,14 +15,27 @@ function spectrumRim(
   const side = size / 2 - radius,
     corner = (radius * Math.PI) / 2;
   const half = 4 * side + 2 * corner;
-  c.lineWidth = Math.min(3, (half / spectrum.length) * 0.32);
-  c.lineCap = "butt";
-  c.strokeStyle = color;
+  const n = spectrum.length;
+  const value = (i: number) => spectrum[Math.max(0, Math.min(n - 1, i))];
+  // Midpoint splines give both ends of every segment the same tangent,
+  // including the seams on the top and bottom edges. Follow the same curve
+  // for the diffuse halo, translucent ribbon and fine lit edge.
+  let lastX = 0,
+    lastY = 0,
+    peak = 0;
   c.beginPath();
-  let peak = 0;
-  for (let i = 0; i < spectrum.length; i++) {
-    peak = Math.max(peak, spectrum[i]);
-    const d = ((i + 0.5) * half) / spectrum.length;
+  for (let k = 0; k < 2 * n + 2; k++) {
+    const j = k % (2 * n),
+      i = j < n ? j : 2 * n - 1 - j;
+    const level =
+      (value(i - 2) +
+        4 * value(i - 1) +
+        6 * spectrum[i] +
+        4 * value(i + 1) +
+        value(i + 2)) /
+      16;
+    peak = Math.max(peak, level);
+    const d = ((i + 0.5) * half) / n;
     let x: number, y: number, nx: number, ny: number;
     if (d < side) {
       x = d;
@@ -52,16 +65,28 @@ function spectrumRim(
       nx = 0;
       ny = -1;
     }
-    const length = space * Math.sqrt(spectrum[i]);
-    if (!length) continue;
-    const sx = x + nx * 1.8,
-      sy = y + ny * 1.8;
-    c.moveTo(sx, sy);
-    c.lineTo(sx + nx * length, sy + ny * length);
-    c.moveTo(-sx, sy);
-    c.lineTo(-sx - nx * length, sy + ny * length);
+    const shift = 1.15 + space * Math.sqrt(level) * 0.94;
+    const px = (x + nx * shift) * (j < n ? 1 : -1),
+      py = y + ny * shift;
+    const mx = (px + lastX) / 2,
+      my = (py + lastY) / 2;
+    if (k === 1) c.moveTo(mx, my);
+    if (k > 1) c.quadraticCurveTo(lastX, lastY, mx, my);
+    lastX = px;
+    lastY = py;
   }
-  c.globalAlpha = visibility * 0.87 * Math.min(1, peak * 2);
+  c.closePath();
+  const light = visibility * (1 - Math.exp(-peak * 3));
+  c.strokeStyle = color;
+  c.globalAlpha = light * 0.19;
+  c.lineWidth = 8;
+  c.stroke();
+  c.globalAlpha = light * 0.78;
+  c.lineWidth = 3.5;
+  c.stroke();
+  c.strokeStyle = "#fff9ed";
+  c.globalAlpha = light * 0.86;
+  c.lineWidth = 1.25;
   c.stroke();
 }
 

@@ -692,8 +692,16 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
   const page = await setup(t, false, false, true, makeWav(false, true), true);
   await page.evaluate(() => {
     const proto = OffscreenCanvasRenderingContext2D.prototype;
-    const { beginPath, moveTo, lineTo, roundRect, fill, stroke } = proto;
-    let segments, points, rects, from;
+    const {
+      beginPath,
+      moveTo,
+      lineTo,
+      quadraticCurveTo,
+      roundRect,
+      fill,
+      stroke,
+    } = proto;
+    let segments, points, rects, from, curve, side;
     const read = AnalyserNode.prototype.getFloatTimeDomainData;
     AnalyserNode.prototype.getFloatTimeDomainData = function (a) {
       const frame = musicFrames.at(-1);
@@ -703,6 +711,7 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
     window.maps = [];
     proto.beginPath = function () {
       segments = [];
+      curve = [];
       points = [];
       rects = [];
       from = null;
@@ -724,7 +733,23 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
       points?.push(y);
       return lineTo.call(this, x, y);
     };
+    proto.quadraticCurveTo = function (x, y, mx, my) {
+      if (side && curve) {
+        const dx = Math.abs(x) - side,
+          dy = Math.abs(y) - side;
+        curve.push({
+          x,
+          y,
+          dist: Math.hypot(Math.max(dx, 0), Math.max(dy, 0)),
+          mx,
+          my,
+        });
+      }
+      return quadraticCurveTo.call(this, x, y, mx, my);
+    };
     proto.roundRect = function (x, y, w, h, ...args) {
+      if (w === h && w > 300 && this.getTransform().a > 1)
+        side = w / 2 - args[0];
       rects?.push(h);
       return roundRect.call(this, x, y, w, h, ...args);
     };
@@ -738,12 +763,16 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
     };
     proto.stroke = function (...args) {
       const frame = musicFrames.at(-1);
-      if (frame && segments?.length >= 60) {
-        const peak = segments.reduce((best, s) =>
-          s.length > best.length ? s : best,
-        );
+      if (frame && curve?.length >= 60) {
+        const peak = curve.reduce((best, p) => (p.dist > best.dist ? p : best));
         frame.peak = Math.atan2(Math.abs(peak.x), peak.y);
-        frame.count = segments.length / 2;
+        frame.count = curve.length / 2;
+        frame.smooth = curve.every(({ x, y, mx, my }, i) => {
+          const next = curve[(i + 1) % curve.length];
+          return (
+            Math.hypot((x + next.x) / 2 - mx, (y + next.y) / 2 - my) < 0.01
+          );
+        });
       }
       if (frame && segments?.length === 1 && points.length > 160)
         frame.trace = {
@@ -765,12 +794,13 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
         mcloud.playerCore.currentTime >= t && musicFrames.at(-1)?.peak != null,
       time,
     );
-    const { peak, count, trace, reads } = await page.evaluate(() =>
+    const { peak, count, trace, reads, smooth } = await page.evaluate(() =>
       musicFrames.at(-1),
     );
     assert.equal(reads, 1);
     assert.ok(trace.height > 0.5);
     assert.ok(count >= 35);
+    assert.ok(smooth, 'the ribbon joins smoothly, including both seams');
     peaks.push(peak);
     t.diagnostic(
       `${time}s: ${count} spectrum bands, peak ${((peak * 180) / Math.PI).toFixed()}°`,
