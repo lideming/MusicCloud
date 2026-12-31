@@ -6,6 +6,7 @@ import { user } from "../API/User";
 import { router } from "../Infra/Router";
 import { Line, Lyrics, parse, serialize, Span } from "../Lyrics/Lyrics";
 import { playerCore as player } from "../Player/PlayerCore";
+import { rhythmEnabled } from "../Player/Rhythm";
 import { Track } from "../Track/Track";
 import {
   Action,
@@ -18,6 +19,7 @@ import {
   notify,
   path,
   canvasPoint,
+  reducedMotion,
   refresh,
   scrollTo,
   toggle,
@@ -26,7 +28,7 @@ import { library } from "./Library";
 import { tr } from "./Locale";
 import { regions } from "./Inspector";
 import { lyricWave } from "./MusicMotion";
-import { drawRuby, layoutRuby, RubyLayout } from "./LyricRuby";
+import { drawRuby, layoutRuby, RubyLayout, Sweep } from "./LyricRuby";
 
 /* ------------------------------------------------------------------ */
 /* 基础工具                                                           */
@@ -171,8 +173,11 @@ interface Typ {
   tsW: number;
 }
 
-function typography(width: number): Typ {
-  const size = width >= 760 ? 22 : width >= 540 ? 20 : width >= 330 ? 18 : 17;
+function typography(width: number, reading: boolean): Typ {
+  // Wrap once at the largest size. Adjacent rows can recede without reflow.
+  const size =
+    (width >= 760 ? 22 : width >= 540 ? 20 : width >= 330 ? 18 : 17) +
+    (reading ? (width >= 540 ? 5 : 3) : 0);
   const transSize = Math.max(12, Math.round(size * 0.64));
   return {
     size,
@@ -193,6 +198,8 @@ interface RowModel {
   text: string;
   lines: string[];
   ruby?: RubyLayout;
+  segmented: boolean;
+  nextTime?: number;
   trans: string[];
   height: number;
   textH: number;
@@ -206,6 +213,7 @@ interface RowLayout {
   width: number;
   typ: Typ;
   rows: RowModel[];
+  timed: RowModel[];
   bodyH: number;
 }
 
@@ -214,8 +222,12 @@ function computeLayout(
   width: number,
   ctx: CanvasRenderingContext2D,
   untimedLabel: string,
+  reading = false,
 ): RowLayout {
-  const typ = typography(width);
+  const typ = typography(
+    width,
+    reading && parsed.lines.some((line) => line.startTime != null),
+  );
   const textW = Math.max(40, width - typ.tsW - 20);
   const boldFont = `700 ${typ.size}px Arial, sans-serif`;
   const transFont = `400 ${typ.transSize}px Arial, sans-serif`;
@@ -224,9 +236,14 @@ function computeLayout(
   for (const line of parsed.lines) {
     if (!line.spans || !line.spans.length) continue;
     const text = line.spans.map((s) => s.text).join("");
-    const ruby = line.spans.some((s) => s.ruby)
-      ? layoutRuby(ctx, line.spans, textW, typ.size, typ.lineH)
-      : undefined;
+    const segmented =
+      reading &&
+      line.startTime != null &&
+      line.spans.some((s) => s.timeStamp && s.timeStamp.time > line.startTime!);
+    const ruby =
+      segmented || line.spans.some((s) => s.ruby)
+        ? layoutRuby(ctx, line.spans, textW, typ.size, typ.lineH, segmented)
+        : undefined;
     const time =
       line.startTime != null && line.startTime >= 0 ? line.startTime : null;
     const timeText = time != null ? clock(time) : untimedLabel;
@@ -244,6 +261,7 @@ function computeLayout(
       text,
       lines,
       ruby,
+      segmented,
       trans,
       height,
       textH,
@@ -253,7 +271,12 @@ function computeLayout(
     });
     cursor += height;
   }
-  return { source: parsed, width, typ, rows, bodyH: cursor };
+  // Stamping in the editor can change a time without reordering the draft.
+  const timed = rows
+    .filter((r) => r.time != null)
+    .sort((a, b) => a.time! - b.time!);
+  for (let i = 1; i < timed.length; i++) timed[i - 1].nextTime = timed[i].time!;
+  return { source: parsed, width, typ, rows, timed, bodyH: cursor };
 }
 
 function drawRowText(
@@ -268,6 +291,8 @@ function drawRowText(
   transColor: string,
   tsColor: string,
   tsWeight: TextWeight,
+  translationAlpha = 1,
+  sweep?: Sweep,
 ) {
   const textX = x + typ.tsW + 12;
   const textW = Math.max(40, width - typ.tsW - 20);
@@ -283,7 +308,17 @@ function drawRowText(
       "right",
     );
   }
-  if (row.ruby) drawRuby(f, row.ruby, textX, y + typ.rowPad, color, weight);
+  if (row.ruby)
+    drawRuby(
+      f,
+      row.ruby,
+      textX,
+      y + typ.rowPad,
+      color,
+      weight,
+      Infinity,
+      sweep,
+    );
   for (let i = 0; i < row.lines.length; i++) {
     f.text(
       row.lines[i],
@@ -296,6 +331,7 @@ function drawRowText(
     );
   }
   const ty0 = y + typ.rowPad + row.textH + typ.gap;
+  f.ctx.globalAlpha *= translationAlpha;
   for (let j = 0; j < row.trans.length; j++) {
     f.text(
       row.trans[j],
@@ -309,17 +345,22 @@ function drawRowText(
   }
 }
 
-function findCurrentRow(rows: RowModel[], time: number): number {
-  let idx = -1;
-  let best = -Infinity;
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (r.time != null && r.time >= 0 && r.time <= time && r.time >= best) {
-      best = r.time;
-      idx = i;
-    }
+// Both the time index and vertical offsets are sorted when the layout is built.
+function firstAfter(rows: RowModel[], value: number, byTime: boolean) {
+  let lo = 0,
+    hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const row = rows[mid];
+    if ((byTime ? row.time! : row.top + row.height) <= value) lo = mid + 1;
+    else hi = mid;
   }
-  return idx;
+  return lo;
+}
+
+function findCurrentRow(layout: RowLayout, time: number) {
+  const index = firstAfter(layout.timed, time, true);
+  return layout.timed[index - 1]?.index ?? -1;
 }
 
 function drawBackButton(f: Frame, x: number, y: number, action: Action) {
@@ -420,13 +461,12 @@ interface LyricsState {
   parsed: Lyrics | null;
   fallback: Lyrics | null;
   parseError: string;
-  cacheKey: string;
+  parsedFor: string | null;
   loading: boolean;
   loadingFor: number;
   error: string;
   follow: boolean;
-  autoSig: string;
-  layoutRev: number;
+  motion: ReadingMotion | null;
   layout: RowLayout | null;
   scrollBox: Box | null;
 }
@@ -439,13 +479,12 @@ const L: LyricsState = {
   parsed: null,
   fallback: null,
   parseError: "",
-  cacheKey: "",
+  parsedFor: null,
   loading: false,
   loadingFor: -1,
   error: "",
   follow: true,
-  autoSig: "",
-  layoutRev: 0,
+  motion: null,
   layout: null,
   scrollBox: null,
 };
@@ -458,22 +497,20 @@ function resetLyricsData() {
   L.parsed = null;
   L.fallback = null;
   L.parseError = "";
-  L.cacheKey = "";
+  L.parsedFor = null;
   L.loading = false;
   L.loadingFor = -1;
   L.error = "";
   L.follow = true;
-  L.autoSig = "";
-  L.layoutRev = 0;
+  L.motion = null;
   L.layout = null;
   L.scrollBox = null;
 }
 
 function ensureLyricsParsed() {
   const text = L.lyricsText ?? "";
-  const key = String(L.trackId) + "\u0000" + text;
-  if (L.cacheKey === key) return;
-  L.cacheKey = key;
+  if (L.parsedFor === text) return;
+  L.parsedFor = text;
   L.layout = null;
   if (!text.trim()) {
     L.parsed = null;
@@ -593,7 +630,7 @@ function retryLyrics() {
   L.parsed = null;
   L.fallback = null;
   L.parseError = "";
-  L.cacheKey = "";
+  L.parsedFor = null;
   startLoadLyrics(t, L.token);
 }
 
@@ -1283,20 +1320,11 @@ function onGlobalKeyDown(e: KeyboardEvent) {
   }
 }
 
-let boundCanvas: HTMLCanvasElement | null = null;
-let canvasAbort: AbortController | null = null;
-let manualDown: { x: number; y: number } | null = null;
-
 function bindCanvas(canvas: HTMLCanvasElement) {
-  if (boundCanvas === canvas) return;
-  if (canvasAbort) canvasAbort.abort();
-  boundCanvas = canvas;
-  canvasAbort = new AbortController();
-  const signal = canvasAbort.signal;
+  let manualDown: number | null = null;
   const pauseFollow = () => {
     if (!L.follow) return;
     L.follow = false;
-    L.autoSig = "";
     refresh();
   };
   canvas.addEventListener(
@@ -1306,40 +1334,26 @@ function bindCanvas(canvas: HTMLCanvasElement) {
       const { x: px, y: py } = canvasPoint(e);
       if (inBox(L.scrollBox, px, py)) pauseFollow();
     },
-    { signal, passive: true },
+    { passive: true },
   );
-  canvas.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (activeRoute !== "lyrics") return;
-      const { x: px, y: py } = canvasPoint(e);
-      manualDown = inBox(L.scrollBox, px, py)
-        ? { x: e.clientX, y: e.clientY }
-        : null;
-    },
-    { signal },
-  );
-  canvas.addEventListener(
-    "pointermove",
-    (e) => {
-      if (!manualDown || activeRoute !== "lyrics") return;
-      if (!e.buttons) return;
-      if (
-        Math.abs(e.clientX - manualDown.x) > 5 ||
-        Math.abs(e.clientY - manualDown.y) > 5
-      ) {
-        manualDown = null;
-        pauseFollow();
-      }
-    },
-    { signal },
-  );
+  canvas.addEventListener("pointerdown", (e) => {
+    if (activeRoute !== "lyrics") return;
+    const { x: px, y: py } = canvasPoint(e);
+    manualDown = inBox(L.scrollBox, px, py) ? e.clientY : null;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (manualDown == null || activeRoute !== "lyrics" || !e.buttons) return;
+    if (Math.abs(e.clientY - manualDown) > 6) {
+      manualDown = null;
+      pauseFollow();
+    }
+  });
   const clearDown = () => {
     manualDown = null;
   };
-  canvas.addEventListener("pointerup", clearDown, { signal });
-  canvas.addEventListener("pointercancel", clearDown, { signal });
-  canvas.addEventListener("pointerleave", clearDown, { signal });
+  canvas.addEventListener("pointerup", clearDown);
+  canvas.addEventListener("pointercancel", clearDown);
+  canvas.addEventListener("pointerleave", clearDown);
 }
 
 function onNavCompleted(arg: { path: string[] }) {
@@ -1382,6 +1396,13 @@ function onNavCompleted(arg: { path: string[] }) {
 function ensureHooks() {
   if (hooksDone) return;
   hooksDone = true;
+  // Motmot paints into a retained layer. Pointer events go to the DOM host.
+  bindCanvas(document.querySelector<HTMLCanvasElement>("#music")!);
+  document.addEventListener("visibilitychange", () => {
+    if (activeRoute !== "lyrics") return;
+    L.motion = null;
+    refresh();
+  });
   if (lastNavPath === null) lastNavPath = path().slice();
   user.onSwitchedUser.add(() => {
     resetAll();
@@ -1394,7 +1415,7 @@ function ensureHooks() {
   player.onTrackChanged.add(() => {
     if (activeRoute === "lyrics") {
       L.follow = true;
-      L.autoSig = "";
+      L.motion = null;
     }
     refresh();
   });
@@ -1494,10 +1515,134 @@ function drawResumePill(f: Frame, sb: Box, action: Action) {
   );
 }
 
+const ease = (t: number) => {
+  const p = clamp(t, 0, 1);
+  return p * p * (3 - 2 * p);
+};
+
+// The scroll thumb and the actual viewport use one offset. A small delayed
+// displacement at each row boundary lets nearby lines catch up in sequence.
+class ReadingMotion {
+  offset = NaN;
+  previous = -1;
+  private current = -1;
+  private from = 0;
+  private target = NaN;
+  private start = -Infinity;
+  private elapsed = Infinity;
+  constructor(readonly height: number) {}
+
+  update(key: string, current: number, target: number, animate: boolean) {
+    const now = performance.now();
+    if (current !== this.current || (L.follow && this.target !== target)) {
+      this.previous = this.current;
+      this.current = current;
+      this.from = this.offset;
+      this.target = target;
+      this.start = animate && Number.isFinite(this.from) ? now : -Infinity;
+    }
+    if (!animate) this.start = -Infinity;
+    this.elapsed = now - this.start;
+    if (!L.follow) {
+      this.target = NaN;
+    } else {
+      const next =
+        this.elapsed >= 390
+          ? target
+          : this.from + (target - this.from) * ease(this.elapsed / 390);
+      if (!Number.isFinite(this.offset) || Math.abs(this.offset - next) > 0.01)
+        scrollTo(key, next);
+    }
+    if (this.elapsed < 480) refresh();
+  }
+
+  lag(index: number) {
+    if (!L.follow || this.elapsed >= 480) return 0;
+    const delay = Math.min(84, Math.abs(index - this.current - 0.5) * 19);
+    return (
+      clamp(this.target - this.from, -86, 86) *
+      (ease(this.elapsed / 390) - ease((this.elapsed - delay) / 390))
+    );
+  }
+
+  focus(index: number, delay = 0) {
+    const progress = ease((this.elapsed - delay) / 290);
+    if (index === this.current) return index === this.previous ? 1 : progress;
+    return index === this.previous ? 1 - progress : 0;
+  }
+}
+
+function drawReadingRow(
+  f: Frame,
+  row: RowModel,
+  typ: Typ,
+  x: number,
+  y: number,
+  width: number,
+  motion: ReadingMotion,
+  current: number,
+  time: number,
+  hover: boolean,
+  sweep: boolean,
+) {
+  const c = f.ctx;
+  const active = row.index === current;
+  const past = current >= 0 && row.index < current;
+  const focus = motion.focus(row.index);
+  const idle = current < 0 ? 0.9 : past ? 0.8 : 0.87;
+  const scale = idle + (1 - idle) * focus;
+  const cy = y + row.height / 2;
+  const left = x + typ.tsW + 12;
+  c.save();
+  if (focus > 0 || hover) {
+    // Diffuse color behind the text; the glyphs stay sharp.
+    c.save();
+    const radius = Math.min(width / 2, 405);
+    c.translate(x + radius, cy);
+    c.scale(radius, Math.min(94, row.height * 0.9));
+    const light = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+    light.addColorStop(0, "#fff9eccc");
+    light.addColorStop(0.55, "#ffd0a34a");
+    light.addColorStop(1, "#ffd0a300");
+    c.globalAlpha = hover ? Math.max(0.54, focus) : focus;
+    c.fillStyle = light;
+    c.fillRect(-1, -1, 2, 2);
+    c.restore();
+  }
+  c.translate(left, cy);
+  c.scale(scale, scale);
+  c.translate(-left, -cy);
+  const shade = past ? 0.68 : 0.9;
+  c.globalAlpha = hover ? 1 : shade + focus * (1 - shade);
+  const color =
+    focus === 1
+      ? C.accent
+      : focus === 0
+        ? C.ink
+        : `rgb(${Math.round(34 + 167 * focus)},${Math.round(35 + 36 * focus)},${Math.round(32 + 6 * focus)})`;
+  drawRowText(
+    f,
+    typ,
+    row,
+    x,
+    y,
+    width,
+    color,
+    active ? 700 : 500,
+    active ? "#914028" : "#444541",
+    active ? C.accent : "#66675f",
+    active ? 700 : 500,
+    0.75 + 0.25 * motion.focus(row.index, 115),
+    active && sweep && row.segmented
+      ? { time, next: row.nextTime, pending: "#805b50" }
+      : undefined,
+  );
+  c.restore();
+}
+
 export const lyrics: Page = (f: Frame, b: Box) => {
   ensureHooks();
   syncUser();
-  bindCanvas(f.ctx.canvas);
   markRoute("lyrics");
   if (user.state !== "logged") return;
   const t = player.track;
@@ -1607,8 +1752,8 @@ export const lyrics: Page = (f: Frame, b: Box) => {
   }
 
   if (!L.layout || L.layout.source !== source || L.layout.width !== w) {
-    L.layout = computeLayout(source, w, f.ctx, "");
-    L.layoutRev++;
+    L.layout = computeLayout(source, w, f.ctx, "", true);
+    L.motion = null;
   }
   const layout = L.layout;
   if (!layout.rows.length) {
@@ -1653,8 +1798,8 @@ export const lyrics: Page = (f: Frame, b: Box) => {
   }
 
   const time = samePlayingTrack(t) ? currentTime() : 0;
-  const curRow = findCurrentRow(layout.rows, time);
-  const timed = layout.rows.some((r) => r.time != null);
+  const curRow = findCurrentRow(layout, time);
+  const timed = layout.timed.length > 0;
   const gap = Math.min(72, body.h * 0.14);
   // Keep the reading viewport fixed when an instrumental break starts or
   // ends. A changing inset also changes the follow-scroll target.
@@ -1679,75 +1824,74 @@ export const lyrics: Page = (f: Frame, b: Box) => {
   if (sb.h <= 0) return;
 
   const key = "motmot-lyrics-" + t.id;
-  const padT = Math.max(36, Math.round(sb.h * 0.36));
-  const padB = Math.max(48, Math.round(sb.h * 0.5));
-  const total = padT + layout.bodyH + padB;
-
-  if (L.follow) {
-    const sig = [t.id, L.layoutRev, curRow, sb.w, sb.h].join("|");
-    if (L.autoSig !== sig) {
-      L.autoSig = sig;
-      if (curRow >= 0) {
-        const r = layout.rows[curRow];
-        scrollTo(key, padT + r.top + r.height / 2 - sb.h / 2);
-      } else {
-        scrollTo(key, 0);
+  const padT = timed ? sb.h / 2 : 36;
+  const total = padT + layout.bodyH + (timed ? sb.h / 2 : 48);
+  const current = layout.rows[curRow];
+  const enabled = rhythmEnabled() && !reducedMotion.matches && !document.hidden;
+  const animate = enabled && player.isPlaying;
+  const nextTime = current ? current.nextTime : layout.timed[0]?.time;
+  // Outside a transition, timeupdate suffices until the next cue is imminent.
+  if (animate && nextTime != null && nextTime - time < 0.35) refresh();
+  if (!L.motion || L.motion.height !== sb.h) L.motion = new ReadingMotion(sb.h);
+  const motion = L.motion;
+  // A very long cue starts at the top, so its first lines remain readable.
+  let target = current ? current.top + Math.min(current.height, sb.h) / 2 : 0;
+  if (current?.segmented && current.height > sb.h && current.ruby) {
+    for (const line of current.ruby.lines) {
+      const run = line.runs.find((r) => r.segment && r.advance === 0);
+      if (run?.segment && run.segment.start <= time) {
+        const center = clamp(
+          layout.typ.rowPad + line.center,
+          sb.h / 2,
+          current.height - sb.h / 2,
+        );
+        target = current.top + center;
       }
     }
-  } else {
-    L.autoSig = "";
   }
+  motion.update(key, curRow, target, animate);
 
-  const typ = layout.typ;
-  const topEdge = sb.y;
-  const bottomEdge = sb.y + sb.h;
   f.scrollOnFlow(key, sb, total, (top) => {
+    motion.offset = sb.y - top;
     const base = top + padT;
-    for (let i = 0; i < layout.rows.length; i++) {
+    const bottom = sb.y + sb.h;
+    const first = firstAfter(layout.rows, sb.y - base - 32, false);
+    for (let i = first; i < layout.rows.length; i++) {
       const r = layout.rows[i];
-      const ry = base + r.top;
-      if (ry + r.height < topEdge || ry > bottomEdge) continue;
-      const clickable = r.time != null && r.time >= 0;
-      const hover = clickable
-        ? f.hit(x + 6, ry, w - 12, r.height - 2, () => {
-            if (r.time == null) return;
-            if (player.track && player.track.id === t.id) {
-              seekPlayer(r.time);
-            }
-            L.follow = true;
-            L.autoSig = "";
-          })
-        : false;
-      const isCur = i === curRow;
-      if (isCur) f.rect(x + 6, ry + 1, w - 12, r.height - 2, 10, C.tint);
-      else if (hover) f.rect(x + 6, ry + 1, w - 12, r.height - 2, 10, C.soft);
-      const past = curRow >= 0 && i < curRow && !isCur;
-      const color = isCur ? C.accent : past ? "#8d8e88" : C.ink;
-      const weight = isCur ? 700 : 500;
-      const tsColor = isCur ? C.accent : "#9b9c96";
-      const transColor = isCur ? "#a24d31" : C.muted;
-      drawRowText(
+      const start = base + r.top + motion.lag(i);
+      if (start >= bottom) break;
+      const end = base + r.top + r.height + motion.lag(i + 1);
+      if (end <= sb.y) continue;
+      const hover =
+        r.time != null &&
+        f.hit(x + 6, start, w - 12, end - start, () => {
+          if (samePlayingTrack(t)) seekPlayer(r.time!);
+          L.follow = true;
+        });
+      if (
+        animate &&
+        r === current &&
+        r.segmented &&
+        time < (r.nextTime ?? r.ruby?.lastStamp ?? 0)
+      )
+        refresh();
+      drawReadingRow(
         f,
-        typ,
         r,
+        layout.typ,
         x,
-        ry,
+        (start + end - r.height) / 2,
         w,
-        color,
-        weight,
-        transColor,
-        tsColor,
-        isCur ? 700 : 500,
+        motion,
+        curRow,
+        time,
+        hover,
+        enabled,
       );
     }
   });
 
-  if (!L.follow && timed) {
-    drawResumePill(f, sb, () => {
-      L.follow = true;
-      L.autoSig = "";
-    });
-  }
+  if (!L.follow && timed) drawResumePill(f, sb, () => (L.follow = true));
 };
 
 function samePlayingTrack(t: Track) {
@@ -2298,7 +2442,7 @@ function drawEditPreview(f: Frame, box: Box, track: Track, readOnly: boolean) {
       ? player.currentTime
       : 0
     : -1;
-  const currentRow = playTime >= 0 ? findCurrentRow(layout.rows, playTime) : -1;
+  const currentRow = playTime >= 0 ? findCurrentRow(layout, playTime) : -1;
   const targetRow =
     !readOnly &&
     !E.parseError &&
@@ -2364,7 +2508,6 @@ function drawEditPreview(f: Frame, box: Box, track: Track, readOnly: boolean) {
 export const editlyrics: Page = (f: Frame, b: Box) => {
   ensureHooks();
   syncUser();
-  bindCanvas(f.ctx.canvas);
   if (user.state !== "logged") return;
   const segs = path();
   const rawId = segs[0] === "editlyrics" ? segs[1] : undefined;

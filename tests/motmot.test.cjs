@@ -449,6 +449,132 @@ test("Motmot: scroll edges fade the scene without painting over the flowing back
   assert.deepEqual(await sample(410, [309]), [255]);
 });
 
+for (const mobile of [false, true])
+  test(`Motmot lyrics: ${mobile ? "touch" : "desktop"} follow, timed sweep and manual interruption`, async (t) => {
+    const { page, tracks } = await scene(t, {
+      viewport: mobile
+        ? { width: 390, height: 844 }
+        : { width: 1280, height: 800 },
+      isMobile: mobile,
+      deviceScaleFactor: mobile ? 2 : 1.25,
+    });
+    tracks[0].lyrics = [
+      "[0][東京]{とうきょう}[1.8]へ行きます。",
+      "/去东京。",
+      "[3]请打开书本。",
+      "/Open your book.",
+      "[6]朝の[空]{そら}です。",
+      "/早晨的天空。",
+      ...Array.from(
+        { length: 20 },
+        (_, i) => `[${9 + i * 2}]这是第 ${i + 1} 道练习。`,
+      ),
+    ].join("\n");
+    await seedLogin(page);
+    await page.addInitScript(() => {
+      window.lines = {};
+      for (const { prototype: proto } of [
+        CanvasRenderingContext2D,
+        OffscreenCanvasRenderingContext2D,
+      ]) {
+        const draw = proto.fillText;
+        proto.fillText = function (text, x, y, ...args) {
+          const m = this.getTransform(),
+            d = devicePixelRatio;
+          lines[text] = {
+            y: (m.d * y + m.f) / d,
+            size: m.a / d,
+            sweep: this.fillStyle instanceof CanvasGradient,
+            alpha: this.globalAlpha,
+          };
+          return draw.call(this, text, x, y, ...args);
+        };
+      }
+    });
+    const tap = (x, y) =>
+      mobile ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+    await page.goto(url);
+    await page.waitForFunction(
+      () => mcloud.listIndex.loadedList[2]?.tracks.length === 100,
+    );
+    await frames(page);
+    await tap(mobile ? 130 : 444, mobile ? 230 : 294);
+    await page.waitForFunction(() => mcloud.playerCore.isPlaying);
+    await page.evaluate(() => mcloud.router.nav(["lyrics"]));
+    await page.waitForFunction(
+      () => lines["とうきょう"]?.sweep && lines["東京"]?.sweep,
+    );
+    const phrase = "请打开书本。";
+    const position = () => page.evaluate((s) => lines[s], phrase);
+    const initial = await position();
+    await page.evaluate(() => {
+      mcloud.playerCore.currentTime = 3.2;
+    });
+    await page.waitForFunction(
+      (size) =>
+        lines["请打开书本。"].size > size + 0.01 &&
+        lines["请打开书本。"].size < 0.99,
+      initial.size,
+    );
+    const moving = await position();
+    await page.waitForFunction(() => lines["Open your book."].alpha > 0.99);
+    const centered = await position();
+    assert.ok(initial.y > moving.y && moving.y > centered.y);
+    assert.equal(centered.sweep, false);
+    const centerY = mobile ? 430 : 436,
+      x = mobile ? 130 : 444;
+    assert.ok(Math.abs(centered.y - centerY) < 26);
+    // Interrupt the next transition, then change the playback cue while browsing.
+    await page.evaluate(() => {
+      mcloud.playerCore.currentTime = 6.2;
+    });
+    await frames(page);
+    if (mobile) {
+      const cdp = await page.context().newCDPSession(page);
+      for (const [type, y] of [
+        ["touchStart", 465],
+        ["touchMove", 370],
+        ["touchEnd", 0],
+      ])
+        await cdp.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints: y ? [{ x, y }] : [],
+        });
+    } else {
+      await page.mouse.move(x, centerY);
+      await page.mouse.wheel(0, 125);
+    }
+    await page.waitForFunction(() => drawn.has("回到当前"));
+    const browsing = await page.evaluate(() => lines["这是第 3 道练习。"].y);
+    await page.evaluate(() => {
+      mcloud.playerCore.currentTime = 13.1;
+    });
+    await page.waitForFunction(() => lines["这是第 3 道练习。"].size >= 0.99);
+    assert.ok(
+      Math.abs(
+        (await page.evaluate(() => lines["这是第 3 道练习。"].y)) - browsing,
+      ) < 0.5,
+    );
+    await tap(mobile ? 307 : 1167, mobile ? 679 : 677);
+    await page.waitForFunction(
+      (y) => Math.abs(lines["这是第 3 道练习。"].y - y) < 2,
+      centerY,
+    );
+    await page.evaluate(() => mcloud.playerCore.pause());
+    await frames(page);
+    const previous = await page.evaluate(() => lines["这是第 2 道练习。"].y);
+    await tap(x, previous);
+    await page.waitForFunction(
+      () => Math.abs(mcloud.playerCore.currentTime - 11) < 0.1,
+    );
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(() => {
+      mcloud.playerCore.currentTime = 0.6;
+    });
+    await frames(page);
+    assert.equal(await page.evaluate(() => lines["とうきょう"].sweep), false);
+  });
+
 test("Motmot Inspector: pick visible canvas rows and native controls without triggering actions", async (t) => {
   const { page, click, enter } = await scene(t, { deviceScaleFactor: 1.25 });
   await page.goto(url);
