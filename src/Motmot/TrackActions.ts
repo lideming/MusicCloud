@@ -16,6 +16,7 @@ import {
   refresh,
 } from "./Frame";
 import { tr } from "./Locale";
+import { motion } from "./Motion";
 import { regions } from "./Inspector";
 import { copyTrackLink, openTrackDetails } from "./Manage";
 
@@ -107,7 +108,6 @@ function commands(t: Track) {
 type Menu = {
   track: Track;
   items: Item[];
-  started: number;
   index: number;
   panel: Box;
   cells: Box[];
@@ -128,9 +128,6 @@ export function openTrackMenu(t: Track) {
   menu = {
     track: t,
     items: commands(t),
-    started: matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? -Infinity
-      : performance.now(),
     index: -1,
     panel: { x: 0, y: 0, w: 0, h: 0 },
     cells: [],
@@ -295,7 +292,7 @@ export function setupTrackActions(surface: HTMLCanvasElement): void {
 export function drawTrackMenu(f: Frame): void {
   if (!menu) return;
   f.suspendMotion();
-  const { track, items, started, index } = menu;
+  const { track, items, index } = menu;
   const mobile = f.mobile;
   const columns = f.w >= 480 && f.h < 88 + items.length * 38 ? 2 : 1;
   menu.columns = columns;
@@ -312,13 +309,14 @@ export function drawTrackMenu(f: Frame): void {
   const cells: Box[] = [];
   menu.cells = cells;
   const c = f.ctx;
-  const progress = Math.min(1, (performance.now() - started) / 145);
-  const remaining = (1 - progress) ** 3;
-  if (progress < 1) refresh();
+  const remaining = 1 - motion.opening("menu", menu.panel, anchor);
   c.save();
   c.globalAlpha = 1 - remaining;
   if (mobile) f.rect(0, 0, f.w, f.h, 0, "#161b1955");
-  c.translate(0, remaining * (mobile ? 22 : 6));
+  c.translate(anchor.x, anchor.y);
+  const scale = 1 - remaining * (mobile ? 0.13 : 0.22);
+  c.scale(scale, scale);
+  c.translate(-anchor.x, -anchor.y);
   c.save();
   c.shadowColor = "#10161530";
   c.shadowBlur = 24;

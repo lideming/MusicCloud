@@ -5,6 +5,7 @@ import { playerFX } from "../Player/PlayerFX";
 import { rhythmEnabled } from "../Player/Rhythm";
 
 import { paintCover, type Cover } from "./Flow";
+import { motion } from "./Motion";
 
 // Returns true when the overlay owns the art and the scene should leave its
 // resting place empty. Non-playing library cards travel without decoration.
@@ -191,6 +192,42 @@ export function rowGlow(f: Frame, x: number, y: number, w: number, h: number) {
     c.fillStyle = g;
     c.fillRect(x + 12, y + h - 6, w - 24, 4);
   });
+}
+
+// Split the play triangle into two quadrilaterals. The join opens into the
+// gap between the pause bars without ever drawing two overlapping icons.
+export function playGlyph(
+  f: Frame,
+  x: number,
+  y: number,
+  size: number,
+  playing: boolean,
+  key: string,
+) {
+  const t = motion.to("transport:" + key, playing ? 1 : 0, undefined, 195);
+  const mix = (a: number, b: number) => a + (b - a) * t;
+  const c = f.ctx;
+  c.save();
+  c.translate(x, y);
+  c.scale(size / 24, size / 24);
+  c.fillStyle = "white";
+  c.beginPath();
+  const left = mix(-6, -7),
+    right = mix(9, 7),
+    inner = mix(1.5, -2),
+    outer = mix(1.5, 2);
+  c.moveTo(left, mix(-9, -8));
+  c.lineTo(inner, mix(-4.5, -8));
+  c.lineTo(inner, mix(4.5, 8));
+  c.lineTo(left, mix(9, 8));
+  c.closePath();
+  c.moveTo(outer, mix(-4.5, -8));
+  c.lineTo(right, -8 * t);
+  c.lineTo(right, 8 * t);
+  c.lineTo(outer, mix(4.5, 8));
+  c.closePath();
+  c.fill();
+  c.restore();
 }
 
 export function playHalo(f: Frame, cx: number, cy: number, radius = 20) {

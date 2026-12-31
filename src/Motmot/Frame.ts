@@ -451,6 +451,20 @@ export class Frame {
     change: (v: number) => void,
     step = 0.1,
   ) {
+    if (key === "np:volume" || key === "volume") {
+      const trail = motion.to("feedback:" + key, value, undefined, 320);
+      const strength = Math.min(1, Math.abs(trail - value) * 6);
+      if (strength) {
+        const cx = x + 10 + (w - 20) * value;
+        const c = this.ctx;
+        c.save();
+        c.globalAlpha = strength * 0.2;
+        this.rect(cx - 14, y + 1, 28, 28, 14, colors.accent);
+        c.globalAlpha = strength * 0.7;
+        this.rect(x + 10, y + 23, (w - 20) * value, 2, 1, colors.accent);
+        c.restore();
+      }
+    }
     this.control(Slider, key, x, y, w, 30, {
       theme,
       value,
@@ -555,8 +569,17 @@ export class Frame {
     };
     const hover = messageAction && this.hit(x, 14, w, 42, click);
     regions?.add("Notification", x, 14, w, 42);
+    const open = motion.opening("toast", { x, y: 14, w, h: 42 });
+    const c = this.ctx;
+    c.save();
+    c.globalAlpha = open;
+    c.translate(
+      (motion.trigger.x - this.w / 2) * (1 - open) * 0.12,
+      (motion.trigger.y - 35) * (1 - open) * 0.09,
+    );
     this.rect(x, 14, w, 42, 12, hover ? colors.accent : colors.dark);
     this.text(message, this.w / 2, 35, 14, "white", 500, w - 24, "center");
+    c.restore();
   }
 }
 export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
@@ -590,7 +613,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
         if (!logged) frame.rect(0, 0, frame.w, frame.h, 0, colors.bg);
         paint(frame);
         frame.toast();
-        if (motion.finish()) refresh();
+        if (motion.finish(frame)) refresh();
         c.restore();
         for (const key of Object.keys(this.childMap))
           if (!frame.keys.has(key)) {
@@ -698,7 +721,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
   };
   canvas.addEventListener("pointerdown", (e) => {
     motion.cancel();
-    motion.pointer = canvasPoint(e);
+    motion.trigger = motion.pointer = canvasPoint(e);
     moved = false;
     skipNextClick = false;
     if (e.pointerType === "mouse" && e.button !== 0) {

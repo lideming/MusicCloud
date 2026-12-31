@@ -46,7 +46,14 @@ import {
 import { devices, setup as setupDevices } from "./Devices";
 import { manage, details, setup as setupManage } from "./Manage";
 import { setupTrackActions, drawTrackMenu } from "./TrackActions";
-import { coverMotion, meter, playHalo, reflection } from "./MusicMotion";
+import {
+  coverMotion,
+  meter,
+  playHalo,
+  reflection,
+  playGlyph,
+} from "./MusicMotion";
+import { motion } from "./Motion";
 import { Carousel } from "./Carousel";
 import { rhythmEnabled } from "../Player/Rhythm";
 import { trackProgress } from "./TrackProgress";
@@ -298,8 +305,7 @@ function sidebar(f: Frame, w: number, h: number) {
     regions?.add(`Navigation: ${name}`, 13, y, w - 26, 40, true);
     const hover = f.hit(13, y, w - 26, 40, go),
       color = active ? C.accent : C.ink;
-    if (active || hover)
-      f.rect(13, y, w - 26, 40, 10, active ? "#fffaf5" : "#00000008");
+    if (!active && hover) f.rect(13, y, w - 26, 40, 10, "#00000008");
     f.icon(icons[name], 35, y + 20, 19, color);
     f.text(label, 57, y + 21, 14, color, active ? 700 : 400, w - 80);
   }
@@ -309,7 +315,19 @@ function sidebar(f: Frame, w: number, h: number) {
     "sidebar",
     { x: 0, y: 79, w, h: Math.max(1, h - 144) },
     contentH,
-    (top) => {
+    (top, offset) => {
+      const selected =
+        current === "list"
+          ? library.lists.findIndex((l) => l.id === Number(path()[1]))
+          : links.indexOf(current as Icon);
+      if (selected >= 0) {
+        const target =
+          current === "list" ? linksH + 51 + selected * 42 : selected * 43;
+        const y = top + Math.round(motion.to("nav:sidebar", target));
+        f.rect(13, y, w - 26, 40, 10, "#fffaf5");
+        f.rect(13, y + 10, 3, 20, 2, C.accent);
+        reflection(f, { x: 13, y, w: w - 26, h: 40 }, 10);
+      }
       links.forEach((n, i) =>
         item(n, names[n], top + i * 43, n === current, () => nav(n)),
       );
@@ -326,15 +344,21 @@ function sidebar(f: Frame, w: number, h: number) {
       f.icon("M5 12H19M12 5V19", w - 32, y + 27, 18);
       regions?.add("Manage playlists", w - 54, y + 5, 44, 44, true);
       f.hit(w - 54, y + 5, 44, 44, () => nav("manage"));
-      library.lists.forEach((l, i) =>
+      const first = Math.max(0, Math.floor((offset - linksH - 51) / 42));
+      const end = Math.min(
+        library.lists.length,
+        Math.ceil((offset + h - 144 - linksH - 51) / 42),
+      );
+      for (let i = first; i < end; i++) {
+        const l = library.lists[i];
         item(
           "list",
           l.name,
           y + 51 + i * 42,
           current === "list" && Number(path()[1]) === l.id,
           () => nav("list", l.id),
-        ),
-      );
+        );
+      }
     },
   );
   f.rect(16, h - 65, w - 32, 1, 0, C.line);
@@ -349,6 +373,14 @@ function mobileNav(f: Frame) {
   const names = labels(),
     w = f.w / tabs.length,
     y = f.h - 59;
+  const selected = tabs.indexOf(
+    (path()[0] === "list" ? "home" : path()[0]) as Icon,
+  );
+  if (selected >= 0) {
+    const cx = (motion.to("nav:mobile", selected) + 0.5) * w;
+    f.rect(cx - 23, y + 3, 46, 30, 15, "#fff6e6ad");
+    f.rect(cx - 10, y + 1, 20, 3, 2, C.accent);
+  }
   tabs.forEach((n, i) => {
     const color =
       path()[0] === n || (n === "home" && path()[0] === "list")
@@ -430,14 +462,7 @@ function bar(f: Frame, y: number) {
   if (t) playHalo(f, center, cy);
   const r = f.pressed(center, cy, 21) ? 18 : 20;
   f.rect(center - r, cy - r, 2 * r, 2 * r, r, C.dark);
-  f.icon(
-    player.isPlaying ? "M5 4H10V20H5Z M14 4H19V20H14Z" : "M6 3L21 12L6 21Z",
-    center,
-    cy,
-    r,
-    "white",
-    true,
-  );
+  playGlyph(f, center, cy, r, player.isPlaying, "bar");
   regions?.add("Player bar: play/pause", center - 21, cy - 21, 42, 42);
   f.hit(center - 21, cy - 21, 42, 42, () =>
     !t && library.current?.tracks.length

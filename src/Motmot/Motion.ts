@@ -1,3 +1,5 @@
+import type { Box, Frame } from "./Frame";
+
 // One clock for finite UI transitions. Only retain targets used by the last
 // scene, so scrolling through a long library never builds per-track state.
 type Tween = {
@@ -18,6 +20,7 @@ class SceneMotion {
   enabled = false;
   running = false;
   pointer = { x: 0, y: 0 };
+  trigger = { x: 0, y: 0 };
   private scroll?: {
     key: string;
     pos: number;
@@ -36,7 +39,49 @@ class SceneMotion {
     if (!enabled || this.route !== route) this.scroll = undefined;
     this.route = route;
   }
-  finish() {
+  private panel?: {
+    key: string;
+    box: Box;
+    origin: { x: number; y: number };
+    frame: number;
+  };
+  // Keep the anchor captured at activation even if the pointer has moved.
+  // On dismissal only the shell recedes; the old actions leave immediately.
+  opening(key: string, box: Box, origin = this.trigger) {
+    if (!this.enabled) return 1;
+    const anchor = this.panel?.key === key ? this.panel.origin : origin;
+    this.panel = { key, box, origin: anchor, frame: this.frame };
+    return this.to("panel:" + key, 1, 0, 185);
+  }
+  finish(f: Frame) {
+    if (!this.enabled) this.panel = undefined;
+    if (this.panel && this.panel.frame !== this.frame) {
+      const { box, origin, key } = this.panel;
+      const t = this.to("panel:" + key, 0, 1, 155);
+      if (!t) this.panel = undefined;
+      else {
+        const c = f.ctx;
+        c.save();
+        c.globalAlpha = 0.5 * t;
+        const r = 0.62 + 0.38 * t;
+        const cx = box.x + box.w / 2,
+          cy = box.y + box.h / 2;
+        c.translate(
+          cx + (origin.x - cx) * 0.13 * (1 - t),
+          cy + (origin.y - cy) * 0.13 * (1 - t),
+        );
+        c.scale(r, r);
+        f.rect(
+          -box.w / 2,
+          -box.h / 2,
+          box.w,
+          box.h,
+          14,
+          key === "toast" ? "#202623" : "white",
+        );
+        c.restore();
+      }
+    }
     for (const [key, item] of this.values)
       if (item.frame !== this.frame) this.values.delete(key);
     return this.running;

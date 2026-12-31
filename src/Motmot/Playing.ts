@@ -13,12 +13,14 @@ import {
   coverMotion,
   meter,
   playHalo,
+  playGlyph,
   rowGlow,
   rowCover,
   lyricWave,
 } from './MusicMotion';
 import { trackProgress } from './TrackProgress';
 import { Carousel } from './Carousel';
+import { motion } from './Motion';
 import { Track } from '../Track/Track';
 import type { TrackList } from '../Track/TrackList';
 import { lang, tr } from './Locale';
@@ -336,7 +338,6 @@ type CircleOpts = {
   disabled?: boolean;
   action?: () => unknown;
   shadow?: string;
-  iconOffsetX?: number;
 };
 
 function circleControl(
@@ -379,7 +380,9 @@ function circleControl(
   if (bg) f.rect(cx - d / 2, cy - d / 2, d, d, d / 2, bg);
   const size = opts.iconSize ? opts.iconSize * (pressed ? 0.92 : 1) : d * 0.44;
   const color = opts.disabled ? C.faint : opts.iconColor || C.ink;
-  f.icon(icon, cx + (opts.iconOffsetX || 0), cy, size, color, !!opts.fillIcon);
+  if (icon === ICON.play || icon === ICON.pause)
+    playGlyph(f, cx, cy, size, icon === ICON.pause, 'main');
+  else f.icon(icon, cx, cy, size, color, !!opts.fillIcon);
   return hover;
 }
 
@@ -424,7 +427,15 @@ function drawModePill(
   }
   const total = iconSize + 4 + tw;
   const start = x + (w - total) / 2;
-  f.icon(icon, start + iconSize / 2, cy, iconSize, C.accent);
+  const modeIndex = playingLoopModes.indexOf(mode);
+  const turn = Math.tanh(
+    modeIndex - motion.to('transport:mode', modeIndex, undefined, 285),
+  );
+  c.save();
+  c.translate(start + iconSize / 2, cy);
+  c.rotate(turn * 1.25);
+  f.icon(icon, 0, 0, iconSize * (1 + Math.abs(turn) * 0.26), C.accent);
+  c.restore();
   f.text(short, start + iconSize + 4, cy + 0.5, fs, C.ink, 600, w - 6, 'left');
 }
 
@@ -518,7 +529,6 @@ function drawTransport(f: Frame, cfg: TransportCfg) {
     iconSize: playD * 0.44,
     shadow: 'rgba(201,71,38,0.30)',
     action: playToggle,
-    iconOffsetX: playing ? 0 : -playD * 0.44 * 0.06,
   });
   circleControl(f, nextCx, cy, sideD, ICON.next, {
     hoverBg: C.soft,
@@ -1757,7 +1767,6 @@ export const queue: Page = (f, b) => {
     iconSize: playD * 0.44,
     shadow: 'rgba(201,71,38,0.26)',
     action: playToggle,
-    iconOffsetX: playing ? 0 : -playD * 0.44 * 0.06,
   };
   if (!mobile) {
     const loop = player.loopMode !== 'list-seq';
