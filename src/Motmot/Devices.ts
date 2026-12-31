@@ -212,29 +212,6 @@ function wrapLines(
   return lines.length ? lines : [""];
 }
 
-function scrollFade(f: Frame, box: Box, offset: number, max: number) {
-  if (offset <= 0 && max <= offset) return;
-  const c = f.ctx;
-  const fade = Math.min(22, box.h / 2);
-  c.save();
-  if (offset > 0) {
-    const g = c.createLinearGradient(0, box.y, 0, box.y + fade);
-    g.addColorStop(0, C.bg);
-    g.addColorStop(1, C.bg + "00");
-    c.fillStyle = g;
-    c.fillRect(box.x, box.y, box.w, fade);
-  }
-  if (max > offset) {
-    const bottom = box.y + box.h;
-    const g = c.createLinearGradient(0, bottom - fade, 0, bottom);
-    g.addColorStop(0, C.bg + "00");
-    g.addColorStop(1, C.bg);
-    c.fillStyle = g;
-    c.fillRect(box.x, bottom - fade, box.w, fade);
-  }
-  c.restore();
-}
-
 function cardPad(w: number): number {
   return w < 350 ? 12 : 16;
 }
@@ -3590,12 +3567,9 @@ export const devices: Page = (f, b: Box) => {
     const x = b.x + Math.max(0, (b.w - w) / 2);
     const total = drawTogether(f, x, 0, w, false, true) + 4;
     const box = { x, y: bodyY, w, h: bodyH };
-    let offset = 0;
-    f.scroll("ltScroll", box, total, (top, off) => {
-      offset = off;
+    f.scrollOnFlow("ltScroll", box, total, (top) => {
       drawTogether(f, x, top, w, true, true);
     });
-    scrollFade(f, box, offset, Math.max(0, total - bodyH));
     return;
   }
   if (b.w >= 860) {
@@ -3607,18 +3581,12 @@ export const devices: Page = (f, b: Box) => {
     const dvTotal = drawDevices(f, rx, 0, rightW, false) + 4;
     const ltBox = { x: b.x, y: bodyY, w: leftW, h: bodyH };
     const dvBox = { x: rx, y: bodyY, w: rightW, h: bodyH };
-    let ltOffset = 0;
-    let dvOffset = 0;
-    f.scroll("togetherScroll", ltBox, ltTotal, (top, off) => {
-      ltOffset = off;
+    f.scrollOnFlow("togetherScroll", ltBox, ltTotal, (top) => {
       drawTogether(f, b.x, top, leftW, true, false);
     });
-    f.scroll("devicesScroll", dvBox, dvTotal, (top, off) => {
-      dvOffset = off;
+    f.scrollOnFlow("devicesScroll", dvBox, dvTotal, (top) => {
       drawDevices(f, rx, top, rightW, true);
     });
-    scrollFade(f, ltBox, ltOffset, Math.max(0, ltTotal - bodyH));
-    scrollFade(f, dvBox, dvOffset, Math.max(0, dvTotal - bodyH));
     return;
   }
   const gap = 18;
@@ -3626,11 +3594,8 @@ export const devices: Page = (f, b: Box) => {
   const dvH = drawDevices(f, b.x, 0, b.w, false);
   const total = ltH + gap + dvH + 4;
   const pageBox = { x: b.x, y: bodyY, w: b.w, h: bodyH };
-  let pageOffset = 0;
-  f.scroll("devicesPageScroll", pageBox, total, (top, off) => {
-    pageOffset = off;
+  f.scrollOnFlow("devicesPageScroll", pageBox, total, (top) => {
     drawTogether(f, b.x, top, b.w, true, false);
     drawDevices(f, b.x, top + ltH + gap, b.w, true);
   });
-  scrollFade(f, pageBox, pageOffset, Math.max(0, total - bodyH));
 };

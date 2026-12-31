@@ -384,6 +384,71 @@ test("Mode: return to webfx from the Motmot sign-in screen and recover from a mi
   ]);
 });
 
+test("Motmot: scroll edges fade the scene without painting over the flowing background", async (t) => {
+  const { page, tracks, click } = await scene(t, {
+    deviceScaleFactor: 1.25,
+    reducedMotion: "reduce",
+  });
+  tracks[0].lyrics = Array.from(
+    { length: 30 },
+    (_, i) => `[${i}]打开窗户，看看远处。`,
+  ).join("\n");
+  await seedLogin(page);
+  await page.goto(url);
+  await page.waitForFunction(
+    () => mcloud.listIndex.loadedList[2]?.tracks.length === 100,
+  );
+  await frames(page);
+  await click(444, 294);
+  await page.waitForFunction(() => mcloud.playerCore.isPlaying);
+  await page.evaluate(() => mcloud.router.nav(["lyrics"]));
+  await page.waitForFunction(() => drawn.has("打开窗户，看看远处。"));
+  const sample = async (x, ys) => {
+    await frames(page);
+    return page.evaluate(
+      ([x, ys]) => {
+        const ctx = document.querySelector("#music").getContext("2d");
+        const d = devicePixelRatio;
+        return ys.map(
+          (y) =>
+            ctx.getImageData(Math.floor(x * d), Math.floor(y * d), 1, 1)
+              .data[3],
+        );
+      },
+      [x, ys],
+    );
+  };
+  const scroll = (deltaY) =>
+    page.locator("#music").dispatchEvent("wheel", {
+      clientX: 420,
+      clientY: 202,
+      deltaY,
+    });
+  // Clear areas to the right of the lyrics must reveal the wallpaper fully.
+  await scroll(374);
+  assert.deepEqual(await sample(820, [168, 177, 696, 703]), [0, 0, 0, 0]);
+  await scroll(3000);
+  const [thumb] = await sample(1233.5, [700]);
+  assert.ok(thumb > 50);
+
+  // An opaque card in the shorter devices viewport makes the actual alpha
+  // profile observable, including the first few pixels of scroll travel.
+  await page.setViewportSize({ width: 1280, height: 410 });
+  await page.evaluate(() => mcloud.router.nav(["devices"]));
+  await page.waitForFunction(() => drawn.has("加入房间"));
+  const [first, bottom] = await sample(410, [101, 315]);
+  assert.equal(first, 255);
+  assert.ok(bottom < 25);
+  await scroll(6);
+  const [partial] = await sample(410, [101]);
+  assert.ok(partial > 100 && partial < 245);
+  await scroll(25);
+  const [edge, middle, inside] = await sample(410, [101, 111, 124]);
+  assert.ok(edge < 25 && middle > 90 && middle < 170 && inside === 255);
+  await scroll(3000);
+  assert.deepEqual(await sample(410, [309]), [255]);
+});
+
 test("Motmot Inspector: pick visible canvas rows and native controls without triggering actions", async (t) => {
   const { page, click, enter } = await scene(t, { deviceScaleFactor: 1.25 });
   await page.goto(url);

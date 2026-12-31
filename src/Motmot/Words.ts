@@ -1494,29 +1494,6 @@ function drawResumePill(f: Frame, sb: Box, action: Action) {
   );
 }
 
-function drawScrollEdgeFades(f: Frame, sb: Box, top: boolean, bottom: boolean) {
-  if (!top && !bottom) return;
-  const c = f.ctx;
-  const h = Math.min(18, Math.max(8, Math.round(sb.h * 0.05)));
-  const w = Math.max(0, sb.w - 8);
-  c.save();
-  if (top) {
-    const g = c.createLinearGradient(0, sb.y, 0, sb.y + h);
-    g.addColorStop(0, C.bg);
-    g.addColorStop(1, "rgba(252,250,246,0)");
-    c.fillStyle = g;
-    c.fillRect(sb.x, sb.y, w, h);
-  }
-  if (bottom) {
-    const g = c.createLinearGradient(0, sb.y + sb.h - h, 0, sb.y + sb.h);
-    g.addColorStop(0, "rgba(252,250,246,0)");
-    g.addColorStop(1, C.bg);
-    c.fillStyle = g;
-    c.fillRect(sb.x, sb.y + sb.h - h, w, h);
-  }
-  c.restore();
-}
-
 export const lyrics: Page = (f: Frame, b: Box) => {
   ensureHooks();
   syncUser();
@@ -1724,16 +1701,12 @@ export const lyrics: Page = (f: Frame, b: Box) => {
   const typ = layout.typ;
   const topEdge = sb.y;
   const bottomEdge = sb.y + sb.h;
-  let edgeTop = false;
-  let edgeBottom = false;
-  f.scroll(key, sb, total, (top) => {
+  f.scrollOnFlow(key, sb, total, (top) => {
     const base = top + padT;
     for (let i = 0; i < layout.rows.length; i++) {
       const r = layout.rows[i];
       const ry = base + r.top;
       if (ry + r.height < topEdge || ry > bottomEdge) continue;
-      if (ry < topEdge - 0.5) edgeTop = true;
-      if (ry + r.height > bottomEdge + 0.5) edgeBottom = true;
       const clickable = r.time != null && r.time >= 0;
       const hover = clickable
         ? f.hit(x + 6, ry, w - 12, r.height - 2, () => {
@@ -1769,7 +1742,6 @@ export const lyrics: Page = (f: Frame, b: Box) => {
     }
   });
 
-  drawScrollEdgeFades(f, sb, edgeTop, edgeBottom);
   if (!L.follow && timed) {
     drawResumePill(f, sb, () => {
       L.follow = true;
@@ -2337,17 +2309,13 @@ function drawEditPreview(f: Frame, box: Box, track: Track, readOnly: boolean) {
   const typ = layout.typ;
   const topEdge = sb.y;
   const bottomEdge = sb.y + sb.h;
-  let edgeTop = false;
-  let edgeBottom = false;
 
-  f.scroll(EDIT_PREVIEW_KEY, sb, total, (top) => {
+  f.scrollOnFlow(EDIT_PREVIEW_KEY, sb, total, (top) => {
     const base = top + padT;
     for (let i = 0; i < layout.rows.length; i++) {
       const r = layout.rows[i];
       const ry = base + r.top;
       if (ry + r.height < topEdge || ry > bottomEdge) continue;
-      if (ry < topEdge - 0.5) edgeTop = true;
-      if (ry + r.height > bottomEdge + 0.5) edgeBottom = true;
       const timed = r.time != null && r.time >= 0;
       const canSelect = !readOnly && !E.parseError && r.groupStart >= 0;
       const canSeek = timed && samePlayer;
@@ -2391,7 +2359,6 @@ function drawEditPreview(f: Frame, box: Box, track: Track, readOnly: boolean) {
       );
     }
   });
-  drawScrollEdgeFades(f, sb, edgeTop, edgeBottom);
 }
 
 export const editlyrics: Page = (f: Frame, b: Box) => {

@@ -472,6 +472,34 @@ export class Frame {
       onChange: (v) => act(() => change(v)),
     });
   }
+  // Only for content painted directly onto the transparent scene above Flow.
+  // Scrolls over cards or modal backdrops use scroll() to preserve the underlay.
+  scrollOnFlow(
+    key: string,
+    b: Box,
+    total: number,
+    draw: (top: number) => void,
+  ) {
+    this.scroll(key, b, total, (top, offset) => {
+      draw(top);
+      const c = this.ctx;
+      const depth = Math.min(22, b.h / 2);
+      const fade = (edge: number, length: number, remaining: number) => {
+        if (remaining <= 0) return;
+        const mask = c.createLinearGradient(0, edge, 0, edge + length);
+        mask.addColorStop(0, "black");
+        mask.addColorStop(1, "transparent");
+        c.globalCompositeOperation = "destination-out";
+        c.globalAlpha = Math.min(1, remaining / depth);
+        c.fillStyle = mask;
+        c.fillRect(b.x, edge, b.w, length);
+      };
+      // The scroll clip and its saved paint state still apply here. The thumb
+      // and floating controls are drawn after restore(), outside both masks.
+      fade(b.y, depth, offset);
+      fade(b.y + b.h, -depth, total - b.h - offset);
+    });
+  }
   scroll(
     key: string,
     b: Box,
