@@ -46,7 +46,15 @@ import {
 import { devices, setup as setupDevices } from "./Devices";
 import { manage, details, setup as setupManage } from "./Manage";
 import { setupTrackActions, drawTrackMenu } from "./TrackActions";
-import { coverMotion, meter, playHalo } from "./MusicMotion";
+import {
+  coverMotion,
+  meter,
+  playHalo,
+  reflection,
+  playGlyph,
+} from "./MusicMotion";
+import { motion } from "./Motion";
+import { Carousel } from "./Carousel";
 import { rhythmEnabled } from "../Player/Rhythm";
 import { trackProgress } from "./TrackProgress";
 
@@ -274,6 +282,7 @@ function sidebarAvatar(f: Frame, x: number, y: number, size: number) {
 function sidebar(f: Frame, w: number, h: number) {
   regions?.add("Sidebar", 0, 0, w, h);
   f.rect(0, 0, w, h, 0, C.soft + "77");
+  reflection(f, { x: 0, y: 0, w, h: 74 }, 0);
   logo(f, 22, 24);
   const links: Icon[] = [
     "home",
@@ -296,8 +305,7 @@ function sidebar(f: Frame, w: number, h: number) {
     regions?.add(`Navigation: ${name}`, 13, y, w - 26, 40, true);
     const hover = f.hit(13, y, w - 26, 40, go),
       color = active ? C.accent : C.ink;
-    if (active || hover)
-      f.rect(13, y, w - 26, 40, 10, active ? "#fffaf5" : "#00000008");
+    if (!active && hover) f.rect(13, y, w - 26, 40, 10, "#00000008");
     f.icon(icons[name], 35, y + 20, 19, color);
     f.text(label, 57, y + 21, 14, color, active ? 700 : 400, w - 80);
   }
@@ -307,7 +315,19 @@ function sidebar(f: Frame, w: number, h: number) {
     "sidebar",
     { x: 0, y: 79, w, h: Math.max(1, h - 144) },
     contentH,
-    (top) => {
+    (top, offset) => {
+      const selected =
+        current === "list"
+          ? library.lists.findIndex((l) => l.id === Number(path()[1]))
+          : links.indexOf(current as Icon);
+      if (selected >= 0) {
+        const target =
+          current === "list" ? linksH + 51 + selected * 42 : selected * 43;
+        const y = top + Math.round(motion.to("nav:sidebar", target));
+        f.rect(13, y, w - 26, 40, 10, "#fffaf5");
+        f.rect(13, y + 10, 3, 20, 2, C.accent);
+        reflection(f, { x: 13, y, w: w - 26, h: 40 }, 10);
+      }
       links.forEach((n, i) =>
         item(n, names[n], top + i * 43, n === current, () => nav(n)),
       );
@@ -324,15 +344,21 @@ function sidebar(f: Frame, w: number, h: number) {
       f.icon("M5 12H19M12 5V19", w - 32, y + 27, 18);
       regions?.add("Manage playlists", w - 54, y + 5, 44, 44, true);
       f.hit(w - 54, y + 5, 44, 44, () => nav("manage"));
-      library.lists.forEach((l, i) =>
+      const first = Math.max(0, Math.floor((offset - linksH - 51) / 42));
+      const end = Math.min(
+        library.lists.length,
+        Math.ceil((offset + h - 144 - linksH - 51) / 42),
+      );
+      for (let i = first; i < end; i++) {
+        const l = library.lists[i];
         item(
           "list",
           l.name,
           y + 51 + i * 42,
           current === "list" && Number(path()[1]) === l.id,
           () => nav("list", l.id),
-        ),
-      );
+        );
+      }
     },
   );
   f.rect(16, h - 65, w - 32, 1, 0, C.line);
@@ -347,6 +373,14 @@ function mobileNav(f: Frame) {
   const names = labels(),
     w = f.w / tabs.length,
     y = f.h - 59;
+  const selected = tabs.indexOf(
+    (path()[0] === "list" ? "home" : path()[0]) as Icon,
+  );
+  if (selected >= 0) {
+    const cx = (motion.to("nav:mobile", selected) + 0.5) * w;
+    f.rect(cx - 23, y + 3, 46, 30, 15, "#fff6e6ad");
+    f.rect(cx - 10, y + 1, 20, 3, 2, C.accent);
+  }
   tabs.forEach((n, i) => {
     const color =
       path()[0] === n || (n === "home" && path()[0] === "list")
@@ -365,6 +399,7 @@ function bar(f: Frame, y: number) {
     center = mobile ? w - 81 : w / 2;
   f.rect(0, y, w, mobile ? 77 : 94, 0, C.paper + "80");
   f.rect(0, y, w, 1, 0, C.line);
+  reflection(f, { x: 0, y, w, h: mobile ? 77 : 94 }, 0);
   const artX = mobile ? 14 : 24,
     artY = y + (mobile ? 14 : 18),
     artSize = mobile ? 48 : 56;
@@ -427,14 +462,7 @@ function bar(f: Frame, y: number) {
   if (t) playHalo(f, center, cy);
   const r = f.pressed(center, cy, 21) ? 18 : 20;
   f.rect(center - r, cy - r, 2 * r, 2 * r, r, C.dark);
-  f.icon(
-    player.isPlaying ? "M5 4H10V20H5Z M14 4H19V20H14Z" : "M6 3L21 12L6 21Z",
-    center,
-    cy,
-    r,
-    "white",
-    true,
-  );
+  playGlyph(f, center, cy, r, player.isPlaying, "bar");
   regions?.add("Player bar: play/pause", center - 21, cy - 21, 42, 42);
   f.hit(center - 21, cy - 21, 42, 42, () =>
     !t && library.current?.tracks.length
@@ -542,7 +570,8 @@ function home(f: Frame, b: Box) {
     "library",
     { x, y: y + 158, w, h: Math.max(1, h - 158) },
     total,
-    (top, offset) => {
+    (top, offset, speed) => {
+      const carousel = new Carousel(f, "library", top, speed);
       if (!library.lists.length) {
         f.text(
           tr(
@@ -570,9 +599,13 @@ function home(f: Frame, b: Box) {
         for (let c = 0; c < cols; c++) {
           const i = r * cols + c;
           if (i >= library.lists.length) break;
-          const l = library.lists[i],
-            cx = x + c * (cw + gap),
-            cy = ry;
+          const l = library.lists[i];
+          const { x: cx, y: cy } = carousel.position(
+            l.id,
+            i,
+            8 + r * rh,
+            x + c * (cw + gap),
+          );
           regions?.add(
             `Playlist card ${i + 1}`,
             cx,
@@ -586,24 +619,21 @@ function home(f: Frame, b: Box) {
             reducedMotion.matches || !rhythmEnabled()
               ? 0
               : Math.max(-3, Math.min(3, (cy + ch / 2 - y - h / 2) * 0.014));
-          const coverX = cx + (grid ? 14 : 6),
-            coverY = cy + (grid ? 16 : 7) + depth;
+          const coverY = cy + (grid ? 16 : 7) + depth;
           const size = grid ? 72 : 56,
             radius = grid ? 14 : 10;
           const hover = f.hit(cx, cy, cw, grid ? ch - 8 : 70, () =>
             nav("list", l.id),
           );
-          if (grid) {
-            f.rect(
-              cx,
-              cy + (hover ? 4 : 2),
-              cw,
-              ch - 8,
-              16,
-              hover ? "#62282425" : "#4228220c",
-            );
-            f.rect(cx, cy, cw, ch - 8, 16, hover ? C.tint : "#ffffffba");
-          } else if (hover) f.rect(cx, cy, cw, 70, 10, C.soft);
+          const shift = carousel.panel(
+            `card:${l.id}`,
+            { x: cx, y: cy, w: cw, h: grid ? ch - 8 : 70 },
+            hover,
+            false,
+            grid ? 16 : 10,
+            grid,
+          );
+          const coverX = cx + (grid ? 14 : 6) + shift;
           if (
             !coverMotion(
               f,
@@ -644,6 +674,7 @@ function home(f: Frame, b: Box) {
         }
       }
     },
+    true,
   );
 }
 const pages: Record<string, Page> = {

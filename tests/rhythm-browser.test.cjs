@@ -287,6 +287,8 @@ for (const mobile of [false, true])
         rows: window.rowPaints,
       }));
     };
+    // Measure the settled layer, after the list has finished entering.
+    await page.waitForTimeout(350);
     const { samples, rows } = await observe();
     assert.equal(
       new Set(samples.map((x) => x.frame)).size,
@@ -547,7 +549,8 @@ for (const mobile of [false, true])
           ),
         deltaY,
       );
-      await paint(page);
+      if (deltaY) await page.waitForTimeout(Math.abs(deltaY) > 500 ? 630 : 440);
+      else await paint(page);
       return page.evaluate(() => musicFrames.at(-1).arts || []);
     };
     const check = async (go, player) => {
@@ -657,6 +660,119 @@ for (const mobile of [false, true])
     );
   });
 
+for (const mobile of [false, true])
+  test(`${mobile ? 'touch' : 'desktop'}: kinetic rows settle, rebound and stay virtual with 20,000 songs`, async (t) => {
+    const page = await setup(t, false, mobile, true);
+    await page.evaluate(() => {
+      const list = mcloud.listIndex.loadedList[2];
+      const tracks = list.tracks;
+      for (let i = 2; i < 20000; i++) {
+        const tr = Object.create(tracks[1]);
+        tr.infoObj = { ...tracks[1].infoObj, id: i + 1, name: 'Kinetic ' + i };
+        tracks.push(tr);
+      }
+      window.access = 0;
+      window.peakReads = 0;
+      list.tracks = new Proxy(tracks, {
+        get(a, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) window.access++;
+          return a[key];
+        },
+      });
+      requestAnimationFrame(function read() {
+        window.peakReads = Math.max(window.peakReads, window.access);
+        window.access = 0;
+        requestAnimationFrame(read);
+      });
+      window.ys = [];
+      const proto = OffscreenCanvasRenderingContext2D.prototype,
+        draw = proto.fillText;
+      proto.fillText = function (text, x, y, ...args) {
+        if (text === '静音' && y < 700) ys.push(y);
+        return draw.call(this, text, x, y, ...args);
+      };
+      window.wheel = (deltaY) =>
+        document
+          .querySelector('#music')
+          .dispatchEvent(
+            new WheelEvent('wheel', {
+              clientX: 315,
+              clientY: 420,
+              deltaY,
+              cancelable: true,
+            }),
+          );
+      mcloud.playerCore.pause();
+    });
+    await page.waitForTimeout(400);
+    const base = await page.evaluate(() => {
+      const y = ys.at(-1);
+      ys = [];
+      wheel(-170);
+      return y;
+    });
+    await page.waitForTimeout(410);
+    const bounce = await page.evaluate(() => ys);
+    assert.ok(
+      Math.max(...bounce) > base + 8 && bounce.at(-1) === base,
+      `edge rebound ${bounce}`,
+    );
+    if (mobile) {
+      const c = await page.context().newCDPSession(page);
+      for (const [type, y] of [
+        ['touchStart', 451],
+        ['touchMove', 435],
+        ['touchMove', 419],
+        ['touchMove', 403],
+        ['touchEnd', 0],
+      ]) {
+        await c.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: y ? [{ x: 130, y }] : [],
+        });
+        if (y) await page.waitForTimeout(18);
+      }
+    } else await page.evaluate(() => wheel(105));
+    await page.waitForTimeout(560);
+    const data = await page.evaluate(() => ({
+      positions: ys.slice(),
+      reads: peakReads,
+    }));
+    assert.ok(data.positions.some((y) => y < base - 2 && y > base - 48));
+    assert.ok(
+      Math.min(...data.positions) < base - 60,
+      'continued past direct drag',
+    );
+    assert.ok(
+      data.reads > 0 && data.reads < 120,
+      `per-frame indexed reads: ${data.reads}`,
+    );
+    t.diagnostic(
+      `20,000 songs: at most ${data.reads} indexed reads in one frame, edge rebound ${Math.max(...bounce) - base}px`,
+    );
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await paint(page);
+    await page.evaluate(() => {
+      ys = [];
+      wheel(-9999);
+    });
+    await paint(page);
+    assert.ok(
+      await page.evaluate((b) => ys.length && ys.every((y) => y === b), base),
+      'no glide with reduced motion',
+    );
+    await page.evaluate(() => {
+      ys = [];
+    });
+    await page.waitForTimeout(200);
+    assert.ok(
+      await page.evaluate(
+        () => ys.length === 0 && mcloud.playerCore.track.id === 1,
+      ),
+      'paused list is idle and dragging did not activate a row',
+    );
+  });
+
 test('the actual brand bars respond to five separate tones and their mix', async (t) => {
   const page = await setup(t, false, false, true, makeWav(false, true));
   for (let i = 0; i < 6; i++) {
@@ -692,8 +808,16 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
   const page = await setup(t, false, false, true, makeWav(false, true), true);
   await page.evaluate(() => {
     const proto = OffscreenCanvasRenderingContext2D.prototype;
-    const { beginPath, moveTo, lineTo, roundRect, fill, stroke } = proto;
-    let segments, points, rects, from;
+    const {
+      beginPath,
+      moveTo,
+      lineTo,
+      quadraticCurveTo,
+      roundRect,
+      fill,
+      stroke,
+    } = proto;
+    let segments, points, rects, from, curve, side;
     const read = AnalyserNode.prototype.getFloatTimeDomainData;
     AnalyserNode.prototype.getFloatTimeDomainData = function (a) {
       const frame = musicFrames.at(-1);
@@ -703,6 +827,7 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
     window.maps = [];
     proto.beginPath = function () {
       segments = [];
+      curve = [];
       points = [];
       rects = [];
       from = null;
@@ -724,7 +849,23 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
       points?.push(y);
       return lineTo.call(this, x, y);
     };
+    proto.quadraticCurveTo = function (x, y, mx, my) {
+      if (side && curve) {
+        const dx = Math.abs(x) - side,
+          dy = Math.abs(y) - side;
+        curve.push({
+          x,
+          y,
+          dist: Math.hypot(Math.max(dx, 0), Math.max(dy, 0)),
+          mx,
+          my,
+        });
+      }
+      return quadraticCurveTo.call(this, x, y, mx, my);
+    };
     proto.roundRect = function (x, y, w, h, ...args) {
+      if (w === h && w > 300 && this.getTransform().a > 1)
+        side = w / 2 - args[0];
       rects?.push(h);
       return roundRect.call(this, x, y, w, h, ...args);
     };
@@ -738,12 +879,16 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
     };
     proto.stroke = function (...args) {
       const frame = musicFrames.at(-1);
-      if (frame && segments?.length >= 60) {
-        const peak = segments.reduce((best, s) =>
-          s.length > best.length ? s : best,
-        );
+      if (frame && curve?.length >= 60) {
+        const peak = curve.reduce((best, p) => (p.dist > best.dist ? p : best));
         frame.peak = Math.atan2(Math.abs(peak.x), peak.y);
-        frame.count = segments.length / 2;
+        frame.count = curve.length / 2;
+        frame.smooth = curve.every(({ x, y, mx, my }, i) => {
+          const next = curve[(i + 1) % curve.length];
+          return (
+            Math.hypot((x + next.x) / 2 - mx, (y + next.y) / 2 - my) < 0.01
+          );
+        });
       }
       if (frame && segments?.length === 1 && points.length > 160)
         frame.trace = {
@@ -765,12 +910,13 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
         mcloud.playerCore.currentTime >= t && musicFrames.at(-1)?.peak != null,
       time,
     );
-    const { peak, count, trace, reads } = await page.evaluate(() =>
+    const { peak, count, trace, reads, smooth } = await page.evaluate(() =>
       musicFrames.at(-1),
     );
     assert.equal(reads, 1);
     assert.ok(trace.height > 0.5);
     assert.ok(count >= 35);
+    assert.ok(smooth, 'the ribbon joins smoothly, including both seams');
     peaks.push(peak);
     t.diagnostic(
       `${time}s: ${count} spectrum bands, peak ${((peak * 180) / Math.PI).toFixed()}°`,

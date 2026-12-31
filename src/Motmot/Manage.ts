@@ -10,6 +10,7 @@ import { library, reloadLists } from "./Library";
 import { tr } from "./Locale";
 import { regions } from "./Inspector";
 import { rowCover } from "./MusicMotion";
+import { motion } from './Motion';
 import { activateTrack, drawTrackMore, openTrackMenu } from "./TrackActions";
 import {
   Box,
@@ -2042,7 +2043,20 @@ function modalBackdrop(
   card: { x: number; y: number; w: number; h: number },
   onBackdrop?: () => unknown,
 ) {
+  f.suspendMotion();
+  const progress=motion.opening('dialog',card);
+  const c=f.ctx;
+  c.save();
+  c.globalAlpha=progress;
   f.rect(b.x, b.y, b.w, b.h, 0, "#20262326");
+  if(progress<1){
+    const {x,y}=motion.trigger;
+    const glow=c.createRadialGradient(x,y,0,x,y,1+Math.hypot(b.w,b.h)*progress);
+    glow.addColorStop(0,'#ffce9ba8');glow.addColorStop(1,'#fff9f000');
+    c.globalAlpha=1-progress;
+    f.rect(b.x,b.y,b.w,b.h,0,glow);
+  }
+  c.restore();
   const action = () => {
     if (onBackdrop) return onBackdrop();
   };

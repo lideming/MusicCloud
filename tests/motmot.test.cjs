@@ -669,7 +669,9 @@ test("Motmot Inspector: pick visible canvas rows and native controls without tri
   await tree
     .getByText("Track row 1", { exact: true })
     .waitFor({ state: "detached" });
-  // Chromium can scale wheel deltas with the display density.
+  // Chromium scales wheel deltas by density. Read the visible row after the
+  // glide, so the chosen row stays under the pointer through both picks.
+  await page.waitForTimeout(650);
   const rows = tree.getByText(/^Track row \d+$/);
   const first = await rows.first().textContent();
   assert.notEqual(first, "Track row 1");

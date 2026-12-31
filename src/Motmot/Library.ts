@@ -17,6 +17,7 @@ import {
 } from "./Frame";
 import { activateTrack, drawTrackMore, openTrackMenu } from "./TrackActions";
 import { tr } from "./Locale";
+import { Carousel } from "./Carousel";
 import { coverMotion, meter, rowGlow, rowCover } from "./MusicMotion";
 
 export const library = {
@@ -99,83 +100,101 @@ export function rows(f: Frame, b: Box, tracks: Track[], key: string) {
     );
     return;
   }
-  f.scroll(key, b, tracks.length * height + 10, (top, offset) => {
-    for (
-      let i = Math.floor(offset / height);
-      i < Math.min(tracks.length, Math.ceil((offset + b.h) / height));
-      i++
-    ) {
-      const t = tracks[i],
-        on = player.track === t,
-        x = b.x,
-        y = top + height * i,
-        right = x + b.w;
-      const rowKey = `row:${key}:${i}:${t.id}`;
-      regions?.add(`Track row ${i + 1}`, x, y, b.w, height);
-      const hover = f.hit(
-        x,
-        y,
-        b.w - 44,
-        height,
-        () => activateTrack(t, f, rowKey),
-        () => openTrackMenu(t),
-      );
-      if (on || hover) f.rect(x, y, b.w, height - 2, 12, on ? C.tint : C.soft);
-      if (on) rowGlow(f, x, y, b.w, height - 2);
-      if (!small) {
-        if (on && player.isPlaying) meter(f, x + 25, y + 31, "row");
-        else
-          f.text(
-            String(i + 1).padStart(2, "0"),
-            x + 25,
-            y + 32,
-            12,
-            C.muted,
-            400,
-            42,
-            "center",
-          );
-      }
-      const art = x + (small ? 6 : 53),
-        tx = art + 55;
-      rowCover(f, rowKey, t, art, y + 10, 42, 7);
-      if (small && on && player.isPlaying) meter(f, art + 35, y + 45, "badge");
-      const limit = small
-        ? right - tx - 86
-        : Math.max(60, b.w * 0.51 - (tx - x));
-      f.text(t.name, tx, y + 22, 15, on ? C.accent : C.ink, 600, limit);
-      f.text(
-        t.artist || tr("未知艺人", "Unknown artist", "不明なアーティスト"),
-        tx,
-        y + 42,
-        12,
-        C.muted,
-        400,
-        limit,
-      );
-      if (!small)
+  f.scroll(
+    key,
+    b,
+    tracks.length * height + 10,
+    (top, offset, speed) => {
+      const carousel = new Carousel(f, key, top, speed);
+      const first = Math.floor(offset / height),
+        last = Math.min(tracks.length, Math.ceil((offset + b.h) / height));
+      for (let i = first; i < last; i++)
+        if (tracks[i] === player.track) {
+          carousel.selection(b.x, top + height * i, b.w, height - 2, 12);
+          break;
+        }
+      for (let i = first; i < last; i++) {
+        const t = tracks[i],
+          on = player.track === t,
+          x = b.x,
+          y = carousel.position(t.id, i, height * i).y,
+          right = x + b.w;
+        const rowKey = `row:${key}:${i}:${t.id}`;
+        regions?.add(`Track row ${i + 1}`, x, y, b.w, height);
+        const hover = f.hit(
+          x,
+          y,
+          b.w - 44,
+          height,
+          () => activateTrack(t, f, rowKey),
+          () => openTrackMenu(t),
+        );
+        const shift = carousel.panel(
+          rowKey,
+          { x, y, w: b.w, h: height - 2 },
+          hover,
+          on,
+          12,
+        );
+        if (on) rowGlow(f, x, y, b.w, height - 2);
+        if (!small) {
+          if (on && player.isPlaying) meter(f, x + 25, y + 31, "row");
+          else
+            f.text(
+              String(i + 1).padStart(2, "0"),
+              x + 25,
+              y + 32,
+              12,
+              C.muted,
+              400,
+              42,
+              "center",
+            );
+        }
+        const left = x + (small ? 6 : 53),
+          art = left + shift,
+          tx = left + 55;
+        rowCover(f, rowKey, t, art, y + 10, 42, 7);
+        if (small && on && player.isPlaying)
+          meter(f, art + 35, y + 45, "badge");
+        const limit = small
+          ? right - tx - 86
+          : Math.max(60, b.w * 0.51 - (tx - x));
+        f.text(t.name, tx, y + 22, 15, on ? C.accent : C.ink, 600, limit);
         f.text(
-          t.album || "—",
-          x + b.w * 0.54,
-          y + 31,
-          13,
+          t.artist || tr("未知艺人", "Unknown artist", "不明なアーティスト"),
+          tx,
+          y + 42,
+          12,
           C.muted,
           400,
-          Math.max(30, b.w * 0.46 - 129),
+          limit,
         );
-      f.text(
-        clock(t.length),
-        right - 48,
-        y + 32,
-        12,
-        C.muted,
-        400,
-        48,
-        "right",
-      );
-      drawTrackMore(f, t, right, y, height);
-    }
-  });
+        if (!small)
+          f.text(
+            t.album || "—",
+            x + b.w * 0.54,
+            y + 31,
+            13,
+            C.muted,
+            400,
+            Math.max(30, b.w * 0.46 - 129),
+          );
+        f.text(
+          clock(t.length),
+          right - 48,
+          y + 32,
+          12,
+          C.muted,
+          400,
+          48,
+          "right",
+        );
+        drawTrackMore(f, t, right, y, height);
+      }
+    },
+    true,
+  );
 }
 export function playlist(f: Frame, b: Box) {
   const list = library.current,

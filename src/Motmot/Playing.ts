@@ -13,11 +13,14 @@ import {
   coverMotion,
   meter,
   playHalo,
+  playGlyph,
   rowGlow,
   rowCover,
   lyricWave,
 } from './MusicMotion';
 import { trackProgress } from './TrackProgress';
+import { Carousel } from './Carousel';
+import { motion } from './Motion';
 import { Track } from '../Track/Track';
 import type { TrackList } from '../Track/TrackList';
 import { lang, tr } from './Locale';
@@ -196,6 +199,7 @@ function lyricIndex(state: LyricState, time: number): number {
 
 type QueueModel = { list: TrackList | null; tracks: Track[]; index: number };
 
+let lastQueueIndex = 0;
 function queueView(): QueueModel {
   const current = player.track;
   if (!current) return { list: null, tracks: [], index: -1 };
@@ -209,7 +213,13 @@ function queueView(): QueueModel {
   ) {
     tracks = list.tracksSuffled;
   }
-  let index = tracks.findIndex((x) => x === current || x.id === current.id);
+  // Normal lists keep a binding position. Reuse the last verified position
+  // in a shuffled order instead of searching the full queue on every scroll.
+  let index = current._bind?.position ?? -1;
+  if (tracks[index] !== current) index = lastQueueIndex;
+  if (tracks[index] !== current)
+    index = tracks.findIndex((x) => x === current || x.id === current.id);
+  lastQueueIndex = index;
   if (index < 0) {
     tracks = [current];
     index = 0;
@@ -328,7 +338,6 @@ type CircleOpts = {
   disabled?: boolean;
   action?: () => unknown;
   shadow?: string;
-  iconOffsetX?: number;
 };
 
 function circleControl(
@@ -371,7 +380,9 @@ function circleControl(
   if (bg) f.rect(cx - d / 2, cy - d / 2, d, d, d / 2, bg);
   const size = opts.iconSize ? opts.iconSize * (pressed ? 0.92 : 1) : d * 0.44;
   const color = opts.disabled ? C.faint : opts.iconColor || C.ink;
-  f.icon(icon, cx + (opts.iconOffsetX || 0), cy, size, color, !!opts.fillIcon);
+  if (icon === ICON.play || icon === ICON.pause)
+    playGlyph(f, cx, cy, size, icon === ICON.pause, 'main');
+  else f.icon(icon, cx, cy, size, color, !!opts.fillIcon);
   return hover;
 }
 
@@ -416,7 +427,15 @@ function drawModePill(
   }
   const total = iconSize + 4 + tw;
   const start = x + (w - total) / 2;
-  f.icon(icon, start + iconSize / 2, cy, iconSize, C.accent);
+  const modeIndex = playingLoopModes.indexOf(mode);
+  const turn = Math.tanh(
+    modeIndex - motion.to('transport:mode', modeIndex, undefined, 285),
+  );
+  c.save();
+  c.translate(start + iconSize / 2, cy);
+  c.rotate(turn * 1.25);
+  f.icon(icon, 0, 0, iconSize * (1 + Math.abs(turn) * 0.26), C.accent);
+  c.restore();
   f.text(short, start + iconSize + 4, cy + 0.5, fs, C.ink, 600, w - 6, 'left');
 }
 
@@ -510,7 +529,6 @@ function drawTransport(f: Frame, cfg: TransportCfg) {
     iconSize: playD * 0.44,
     shadow: 'rgba(201,71,38,0.30)',
     action: playToggle,
-    iconOffsetX: playing ? 0 : -playD * 0.44 * 0.06,
   });
   circleControl(f, nextCx, cy, sideD, ICON.next, {
     hoverBg: C.soft,
@@ -1196,7 +1214,7 @@ function drawWide(f: Frame, b: Box, t: Track) {
     f,
     t,
     cx - coverS / 2,
-    y,
+    y - 9,
     coverS,
     Math.round(clamp(coverS * 0.065, 18, 28)),
     playToggle,
@@ -1297,7 +1315,7 @@ function drawSingle(f: Frame, b: Box, t: Track, full: boolean) {
       f,
       t,
       cx - coverS / 2,
-      startY,
+      startY - (overflow ? 0 : compact ? 4 : 7),
       coverS,
       Math.round(clamp(coverS * 0.065, 16, 28)),
       playToggle,
@@ -1749,11 +1767,11 @@ export const queue: Page = (f, b) => {
     iconSize: playD * 0.44,
     shadow: 'rgba(201,71,38,0.26)',
     action: playToggle,
-    iconOffsetX: playing ? 0 : -playD * 0.44 * 0.06,
   };
   if (!mobile) {
-    const prevTrack = player.getNextTrack(-1);
-    const nextTrack = player.getNextTrack(1);
+    const loop = player.loopMode !== 'list-seq';
+    const prevTrack = q.list && (loop || q.index > 0);
+    const nextTrack = q.list && (loop || q.index + 1 < q.tracks.length);
     circleControl(f, prevCx, mid, sideD, ICON.prev, {
       hoverBg: C.soft,
       fillIcon: true,
@@ -1797,124 +1815,143 @@ export const queue: Page = (f, b) => {
     }
   }
 
-  f.scroll(key, listBox, total, (top, offset) => {
-    const first = Math.max(0, Math.floor(Math.max(0, offset - 4) / rowH));
-    const last = Math.min(
-      tracks.length,
-      Math.ceil((offset + listH) / rowH) + 1,
-    );
-    for (let i = first; i < last; i++) {
-      const tr = tracks[i];
-      const isCur = player.track === tr || tr.id === player.track?.id;
-      const cardX = qx;
-      const cardY = top + 4 + i * rowH;
-      const cardW = Math.max(10, qw - 4);
-      const cardH = rowH - 8;
-      const rowKey = `row:${key}:${i}:${tr.id}`;
-      regions?.add(`Queue row ${i + 1}`, cardX, cardY, cardW, cardH);
-      const hover = f.hit(
-        cardX,
-        cardY,
-        cardW,
-        cardH,
-        () => activateTrack(tr, f, rowKey),
-        () => openTrackMenu(tr),
+  f.scroll(
+    key,
+    listBox,
+    total,
+    (top, offset, speed) => {
+      const carousel = new Carousel(f, key, top, speed);
+      const first = Math.max(0, Math.floor(Math.max(0, offset - 4) / rowH));
+      const last = Math.min(
+        tracks.length,
+        Math.ceil((offset + listH) / rowH) + 1,
       );
-      if (isCur) {
-        f.rect(cardX, cardY, cardW, cardH, 16, C.tint);
-        f.rect(cardX, cardY + 14, 3, cardH - 28, 2, C.accent);
-      } else if (hover) {
-        f.rect(cardX, cardY, cardW, cardH, 16, C.soft);
-      }
-      const rowMid = cardY + cardH / 2;
-      const indX = cardX + (mobile ? 18 : 24);
-      if (isCur) {
-        rowGlow(f, cardX, cardY, cardW, cardH);
-        meter(f, indX, rowMid, 'row');
-      } else {
-        f.text(
-          String(i + 1).padStart(2, '0'),
-          indX,
-          rowMid,
-          12,
-          C.faint,
-          500,
-          34,
-          'center',
+      if (q.index >= first && q.index < last)
+        carousel.selection(qx, top + 4 + q.index * rowH, qw - 4, rowH - 8, 16);
+      for (let i = first; i < last; i++) {
+        const tr = tracks[i];
+        const isCur = player.track === tr || tr.id === player.track?.id;
+        const cardX = qx;
+        const cardY = carousel.position(tr.id, i, 4 + i * rowH).y;
+        const cardW = Math.max(10, qw - 4);
+        const cardH = rowH - 8;
+        const rowKey = `row:${key}:${i}:${tr.id}`;
+        regions?.add(`Queue row ${i + 1}`, cardX, cardY, cardW, cardH);
+        const hover = f.hit(
+          cardX,
+          cardY,
+          cardW,
+          cardH,
+          () => activateTrack(tr, f, rowKey),
+          () => openTrackMenu(tr),
         );
-      }
-      const cs = mobile ? 44 : 48;
-      const artX = cardX + (mobile ? 40 : 46);
-      rowCover(f, rowKey, tr, artX, rowMid - cs / 2, cs, mobile ? 10 : 11);
-      const textX = artX + cs + 12;
-      const rightEdge = cardX + cardW - 14;
-      const durW = mobile ? 42 : 52;
-      const titleMax = mobile
-        ? rightEdge - durW - textX
-        : cardX + cardW * 0.56 - textX;
-      const title = tr.name || unknownSong();
-      const artist = tr.artist || unknownArtist();
-      f.text(
-        title,
-        textX,
-        rowMid - 9,
-        mobile ? 15 : 16,
-        isCur ? C.accent : C.ink,
-        600,
-        Math.max(20, titleMax),
-      );
-      f.text(
-        artist,
-        textX,
-        rowMid + 11,
-        12,
-        C.muted,
-        400,
-        Math.max(20, titleMax),
-      );
-      if (!mobile) {
-        const albumX = cardX + cardW * 0.58;
-        const albumMax = rightEdge - durW - albumX;
-        f.text(
-          tr.album || '—',
-          albumX,
-          rowMid,
-          13,
-          C.muted,
-          400,
-          Math.max(10, albumMax),
+        const shift = carousel.panel(
+          rowKey,
+          { x: cardX, y: cardY, w: cardW, h: cardH },
+          hover,
+          isCur,
+          16,
         );
-      }
-      f.text(
-        clock(tr.length || 0),
-        rightEdge,
-        rowMid,
-        12,
-        C.muted,
-        400,
-        durW,
-        'right',
-      );
-    }
-    if (!list && !user.restoringQueue) {
-      const noteY = top + 4 + tracks.length * rowH + 18;
-      if (noteY > listBox.y - 12 && noteY < listBox.y + listH + 12) {
+        if (isCur) f.rect(cardX, cardY + 14, 3, cardH - 28, 2, C.accent);
+        const rowMid = cardY + cardH / 2;
+        const indX = cardX + (mobile ? 18 : 24);
+        if (isCur) {
+          rowGlow(f, cardX, cardY, cardW, cardH);
+          meter(f, indX, rowMid, 'row');
+        } else {
+          f.text(
+            String(i + 1).padStart(2, '0'),
+            indX,
+            rowMid,
+            12,
+            C.faint,
+            500,
+            34,
+            'center',
+          );
+        }
+        const cs = mobile ? 44 : 48;
+        const artX = cardX + (mobile ? 40 : 46);
+        rowCover(
+          f,
+          rowKey,
+          tr,
+          artX + shift,
+          rowMid - cs / 2,
+          cs,
+          mobile ? 10 : 11,
+        );
+        const textX = artX + cs + 12;
+        const rightEdge = cardX + cardW - 14;
+        const durW = mobile ? 42 : 52;
+        const titleMax = mobile
+          ? rightEdge - durW - textX
+          : cardX + cardW * 0.56 - textX;
+        const title = tr.name || unknownSong();
+        const artist = tr.artist || unknownArtist();
         f.text(
-          tr(
-            '当前歌曲未绑定播放列表，队列中仅显示当前歌曲。',
-            'This song is not in a playlist; the queue shows only this song.',
-            'この曲はプレイリストにないため、キューにはこの曲のみ表示されます。',
-          ),
-          qx + 8,
-          noteY,
+          title,
+          textX,
+          rowMid - 9,
+          mobile ? 15 : 16,
+          isCur ? C.accent : C.ink,
+          600,
+          Math.max(20, titleMax),
+        );
+        f.text(
+          artist,
+          textX,
+          rowMid + 11,
           12,
           C.muted,
           400,
-          qw - 24,
+          Math.max(20, titleMax),
+        );
+        if (!mobile) {
+          const albumX = cardX + cardW * 0.58;
+          const albumMax = rightEdge - durW - albumX;
+          f.text(
+            tr.album || '—',
+            albumX,
+            rowMid,
+            13,
+            C.muted,
+            400,
+            Math.max(10, albumMax),
+          );
+        }
+        f.text(
+          clock(tr.length || 0),
+          rightEdge,
+          rowMid,
+          12,
+          C.muted,
+          400,
+          durW,
+          'right',
         );
       }
-    }
-  });
+      if (!list && !user.restoringQueue) {
+        const noteY = top + 4 + tracks.length * rowH + 18;
+        if (noteY > listBox.y - 12 && noteY < listBox.y + listH + 12) {
+          f.text(
+            tr(
+              '当前歌曲未绑定播放列表，队列中仅显示当前歌曲。',
+              'This song is not in a playlist; the queue shows only this song.',
+              'この曲はプレイリストにないため、キューにはこの曲のみ表示されます。',
+            ),
+            qx + 8,
+            noteY,
+            12,
+            C.muted,
+            400,
+            qw - 24,
+          );
+        }
+      }
+    },
+    true,
+  );
 };
 
 let videoRaf = 0;
