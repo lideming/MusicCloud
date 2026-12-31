@@ -535,11 +535,15 @@ for (const mobile of [false, true])
         ["touchStart", 465],
         ["touchMove", 370],
         ["touchEnd", 0],
-      ])
+      ]) {
+        // Hold the line before lifting: this test checks manual browsing
+        // while the cue changes, separately from the flick test below.
+        if (type === "touchEnd") await page.waitForTimeout(130);
         await cdp.send("Input.dispatchTouchEvent", {
           type,
           touchPoints: y ? [{ x, y }] : [],
         });
+      }
     } else {
       await page.mouse.move(x, centerY);
       await page.mouse.wheel(0, 125);
@@ -574,6 +578,169 @@ for (const mobile of [false, true])
     await frames(page);
     assert.equal(await page.evaluate(() => lines["とうきょう"].sweep), false);
   });
+
+test("Motmot touch: hand off to inertia, brake without activating, and resume lyrics with rhythm off", async (t) => {
+  const { page, tracks } = await scene(t, {
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+  });
+  tracks[0].lyrics = Array.from(
+    { length: 60 },
+    (_, i) => `[${i}]示例行 ${i + 1}`,
+  ).join("\n");
+  await seedLogin(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("mcloud-rhythm-enabled", "0");
+    const p = OffscreenCanvasRenderingContext2D.prototype,
+      draw = p.fillText;
+    window.pos = {};
+    p.fillText = function (text, x, y, ...rest) {
+      const m = this.getTransform();
+      const top = (m.d * y + m.f) / devicePixelRatio;
+      const item = /^光线 (\d+)$/.exec(text);
+      if (item && top < 704) pos.list = top - 63 * (Number(item[1]) - 1);
+      if (text === "播放音量") pos.settings = top;
+      if (text === "节奏动效") pos.toggle = top;
+      if (text === "示例行 6") pos.lyrics = top;
+      if (text === "回到当前") pos.back = top;
+      return draw.call(this, text, x, y, ...rest);
+    };
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, x, y) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: y ? [{ x, y }] : [],
+    });
+  const swipe = async (x, start, step, ms, hold = 0, end = "touchEnd") => {
+    await touch("touchStart", x, start);
+    for (let i = 1; i <= 5; i++) {
+      await page.waitForTimeout(ms);
+      await touch("touchMove", x, start - i * step);
+    }
+    if (hold) await page.waitForTimeout(hold);
+    await touch(end);
+  };
+  const pos = (key) => page.evaluate((k) => window.pos[k], key);
+  await page.goto(url);
+  await page.waitForFunction(() => Number.isFinite(pos.list));
+  const start = await pos("list");
+  await swipe(145, 355, -26, 19);
+  await page.waitForTimeout(450);
+  assert.equal(await pos("list"), start, "spring back at the top");
+  await swipe(145, 566, 34, 16);
+  const release = await pos("list");
+  await page.waitForTimeout(1600);
+  const stop = await pos("list");
+  t.diagnostic(
+    `fast swipe: ${start - release}px at release, ${start - stop}px at rest`,
+  );
+  assert.ok(release - stop > 120);
+  await swipe(145, 566, 9, 65, 150);
+  const held = await pos("list");
+  await page.waitForTimeout(350);
+  assert.ok(
+    Math.abs(stop - held - 45) < 2 && Math.abs(held - (await pos("list"))) < 2,
+    "slow drag, hold, then lift",
+  );
+  await swipe(145, 566, 25, 16, 0, "touchCancel");
+  await frames(page);
+  const cancelled = await pos("list");
+  await page.waitForTimeout(230);
+  assert.ok(Math.abs(cancelled - (await pos("list"))) < 2);
+  // A fast gesture may be coalesced to a single move between down and up.
+  await touch("touchStart", 145, 566);
+  await page.waitForTimeout(32);
+  await touch("touchMove", 145, 494);
+  await touch("touchEnd");
+  await page.waitForTimeout(100);
+  assert.ok(
+    cancelled - (await pos("list")) > 100,
+    "two-point flick glides past 72px",
+  );
+  await page.touchscreen.tap(350, 424);
+  await frames(page);
+  assert.equal(
+    await page.evaluate(() => drawn.has("歌曲详情")),
+    false,
+    "braking on the more button does not open the sheet",
+  );
+  await swipe(145, 566, 27, 16);
+  await page.waitForTimeout(90);
+  await page.touchscreen.tap(134, 424);
+  await frames(page);
+  const brake = await pos("list");
+  await page.waitForTimeout(280);
+  assert.equal(await pos("list"), brake);
+  assert.equal(
+    await page.evaluate(() => mcloud.playerCore.track),
+    null,
+    "first tap only brakes",
+  );
+  await page.touchscreen.tap(134, 424);
+  await page.waitForFunction(() => mcloud.playerCore.isPlaying);
+  await page.evaluate(() => mcloud.router.nav("settings"));
+  await page.waitForFunction(() => Number.isFinite(pos.settings));
+  const initial = await pos("settings");
+  await swipe(25, 598, 29, 20);
+  const lifted = await pos("settings");
+  await page.waitForTimeout(1500);
+  const settled = await pos("settings");
+  t.diagnostic(
+    `settings: ${initial - lifted}px at release, ${initial - settled}px after glide`,
+  );
+  assert.ok(lifted - settled > 55);
+  await swipe(25, 610, 17, 25);
+  await page.waitForTimeout(60);
+  await page.touchscreen.tap(326, (await pos("toggle")) + 6);
+  await frames(page);
+  const stoppedToggle = await pos("toggle");
+  assert.ok(stoppedToggle > 70 && stoppedToggle < 640);
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem("mcloud-rhythm-enabled")),
+    "0",
+  );
+  await page.touchscreen.tap(326, stoppedToggle + 6);
+  await page.waitForFunction(
+    () => localStorage.getItem("mcloud-rhythm-enabled") === "1",
+  );
+  await page.touchscreen.tap(326, stoppedToggle + 6);
+  await page.waitForFunction(
+    () => localStorage.getItem("mcloud-rhythm-enabled") === "0",
+  );
+  // Swipe clear of the inputs, then adjust the slider along a diagonal.
+  await swipe(25, 610, 24, 35, 150);
+  await frames(page);
+  const volumeLabel = await pos("settings");
+  assert.ok(volumeLabel > 65 && volumeLabel < 640);
+  await touch("touchStart", 245, volumeLabel + 25);
+  await touch("touchMove", 110, volumeLabel + 44);
+  await touch("touchEnd");
+  await frames(page);
+  assert.ok(await page.evaluate(() => mcloud.playerCore.volume < 0.5));
+  assert.equal(await pos("settings"), volumeLabel, "slider owns its touch");
+  await page.evaluate(async () => {
+    await mcloud.playerCore.playTrack(mcloud.listIndex.loadedList[2].tracks[0]);
+    mcloud.router.nav("lyrics");
+  });
+  await page.waitForFunction(() => Number.isFinite(pos.lyrics));
+  await page.waitForTimeout(200);
+  await swipe(148, 565, 21, 25);
+  const released = await pos("lyrics");
+  await page.waitForTimeout(150);
+  assert.ok(released - (await pos("lyrics")) > 20, "manual lyrics glide");
+  await page.touchscreen.tap(309, await pos("back"));
+  await page.waitForFunction((y) => pos.lyrics > y + 40, released);
+  await page.evaluate(() => mcloud.router.nav("list/2"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await frames(page);
+  await swipe(130, 570, 22, 20);
+  await frames(page);
+  const reduced = await pos("list");
+  await page.waitForTimeout(250);
+  assert.equal(await pos("list"), reduced, "no momentum under reduced motion");
+});
 
 test("Motmot Inspector: pick visible canvas rows and native controls without triggering actions", async (t) => {
   const { page, click, enter } = await scene(t, { deviceScaleFactor: 1.25 });

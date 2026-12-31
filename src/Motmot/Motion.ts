@@ -29,14 +29,16 @@ class SceneMotion {
     speed: number;
     down: boolean;
     dragTime: number;
+    tau: number;
   };
 
-  begin(route: string, enabled: boolean) {
+  begin(route: string, enabled: boolean, reduce: boolean) {
     this.enabled = enabled;
     this.now = performance.now();
     this.frame++;
     this.running = false;
-    if (!enabled || this.route !== route) this.scroll = undefined;
+    if (reduce || document.hidden || this.route !== route)
+      this.scroll = undefined;
     this.route = route;
   }
   private panel?: {
@@ -54,6 +56,8 @@ class SceneMotion {
     return this.to("panel:" + key, 1, 0, 185);
   }
   finish(f: Frame) {
+    if (this.scroll && !f.scrolls.some((s) => s.key === this.scroll?.key))
+      this.scroll = undefined;
     if (!this.enabled) this.panel = undefined;
     if (this.panel && this.panel.frame !== this.frame) {
       const { box, origin, key } = this.panel;
@@ -112,8 +116,12 @@ class SceneMotion {
   cancel(key?: string) {
     if (!key || this.scroll?.key === key) this.scroll = undefined;
   }
-  // Only interactive carousels use momentum. Lyrics, editors and explicit
-  // scrollTo calls always operate directly on the caller's layout offset.
+  gliding(key: string) {
+    const s = this.scroll;
+    return !!s && s.key === key && !s.down && Math.abs(s.target - s.pos) > 2;
+  }
+  // A single interactive scroller owns the gesture. Programmatic positioning
+  // (including automatic lyric following) cancels it in Frame.scrollTo.
   move(
     key: string,
     max: number,
@@ -131,8 +139,10 @@ class SceneMotion {
         speed: 0,
         down: false,
         dragTime: time,
+        tau: 64,
       };
     const s = this.scroll;
+    if (!drag) s.tau = 64;
     const next = (drag ? s.pos : s.target) + delta;
     s.target = clamp(next, 0, max);
     const overshoot = next - s.target;
@@ -148,25 +158,29 @@ class SceneMotion {
       s.pos = clamp(s.pos, -32, max + 32);
     }
   }
-  release(max: number) {
+  release(max: number, speed: number) {
     const s = this.scroll;
     if (!s?.down) return;
     s.down = false;
     s.time = performance.now();
-    if (s.time - s.dragTime < 95)
-      s.target = clamp(s.pos + s.speed * 145, 0, max);
+    // Exponential glide: distance = release velocity × decay time. Shorten
+    // both near an edge so lifting a finger never causes an acceleration.
+    if (Math.abs(speed) > 0.05 && s.pos >= 0 && s.pos <= max) {
+      s.target = clamp(Math.round(s.pos + speed * 240), 0, max);
+      s.tau = Math.max(1, Math.abs((s.target - s.pos) / speed));
+    }
   }
   sample(key: string, max: number, offset: number) {
     const s = this.scroll;
     if (!s || s.key !== key) return { offset, edge: 0, speed: 0 };
     s.target = clamp(s.target, 0, max);
     if (!s.down) {
-      const dt = clamp(this.now - s.time, 1, 64);
+      const dt = clamp(this.now - s.time, 0.1, 64);
       const delta = s.target - s.pos;
-      const step = delta * (1 - Math.exp(-dt / 64));
+      const step = delta * (1 - Math.exp(-dt / s.tau));
       s.pos += step;
       s.speed = step / dt;
-      if (Math.abs(delta) < 0.35) {
+      if (Math.abs(delta) < 0.6) {
         this.scroll = undefined;
         return { offset: s.target, edge: 0, speed: 0 };
       }

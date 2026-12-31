@@ -292,6 +292,7 @@ export function setupTrackActions(surface: HTMLCanvasElement): void {
 export function drawTrackMenu(f: Frame): void {
   if (!menu) return;
   f.suspendMotion();
+  f.scrolls.length = 0;
   const { track, items, index } = menu;
   const mobile = f.mobile;
   const columns = f.w >= 480 && f.h < 88 + items.length * 38 ? 2 : 1;

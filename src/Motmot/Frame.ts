@@ -174,7 +174,7 @@ export function scrollTo(key: string, offset = 0) {
   offsets.set(key, offset);
   refresh();
 }
-type Hit = Box & { action: Action; menu?: Action };
+type Hit = Box & { action: Action; menu?: Action; inScroll: boolean };
 type Scroll = Box & { key: string; max: number; kinetic: boolean };
 function inside(b: Box, x: number, y: number) {
   return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h;
@@ -209,6 +209,7 @@ export class Frame {
   }
   hits: Hit[] = [];
   scrolls: Scroll[] = [];
+  ownGestures: Box[] = [];
   keys = new Set<string>();
   clip?: Box;
   mobile: boolean;
@@ -358,7 +359,7 @@ export class Frame {
       y = top;
     }
     if (h <= 0) return false;
-    const hit = { x, y, w, h, action, menu };
+    const hit = { x, y, w, h, action, menu, inScroll: !!this.clip };
     this.hits.push(hit);
     return inside(hit, mx, my);
   }
@@ -429,6 +430,7 @@ export class Frame {
     props: InputProps,
     multiline = false,
   ) {
+    this.ownGestures.push({ x, y, w, h });
     this.control<InputProps>(multiline ? Textarea : Input, key, x, y, w, h, {
       theme,
       ...props,
@@ -465,6 +467,7 @@ export class Frame {
         c.restore();
       }
     }
+    this.ownGestures.push({ x, y, w, h: 30 });
     this.control(Slider, key, x, y, w, 30, {
       theme,
       value,
@@ -602,7 +605,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
           rhythmEnabled() &&
           !reducedMotion.matches &&
           !document.hidden;
-        motion.begin(router.currentStr, animate);
+        motion.begin(router.currentStr, animate, reducedMotion.matches);
         flow.layout(
           frame,
           logged ? router.currentStr || "home" : "",
@@ -690,7 +693,10 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
   };
   const move = (s: Scroll, delta: number, drag = false) => {
     const current = offsets.get(s.key) || 0;
-    if (motion.enabled && s.kinetic && s.max > 0) {
+    if (
+      (drag ? !reducedMotion.matches : motion.enabled && s.kinetic) &&
+      s.max > 0
+    ) {
       motion.move(s.key, s.max, current, delta, drag);
       refresh();
     } else scrollTo(s.key, Math.max(0, Math.min(s.max, current + delta)));
@@ -711,6 +717,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     last = 0,
     moved = false,
     skipNextClick = false;
+  const samples: { time: number; y: number }[] = [];
   const runHit = (item: Hit | undefined) => {
     if (item) {
       blurUI(canvas);
@@ -719,17 +726,47 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     }
     return false;
   };
+  // Motmot sliders listen for touchstart before the compatibility click. A
+  // braking touch cannot start their drag, toggle a switch or activate a row.
+  canvas.addEventListener(
+    "touchstart",
+    (e) => {
+      if (skipNextClick) e.stopImmediatePropagation();
+    },
+    { capture: true, passive: true },
+  );
+  canvas.addEventListener(
+    "mousedown",
+    (e) => {
+      if (skipNextClick) e.stopImmediatePropagation();
+    },
+    true,
+  );
   canvas.addEventListener("pointerdown", (e) => {
+    const view = scroller(e);
+    // Fixed actions over a scroll (for example Back to now) still work.
+    skipNextClick =
+      e.pointerType === "touch" &&
+      !!view &&
+      motion.gliding(view.key) &&
+      hit(e)?.inScroll !== false;
+    if (skipNextClick) refresh();
     motion.cancel();
     motion.trigger = motion.pointer = canvasPoint(e);
     moved = false;
-    skipNextClick = false;
-    if (e.pointerType === "mouse" && e.button !== 0) {
+    samples.length = 0;
+    const { x, y } = motion.pointer;
+    if (
+      (e.pointerType === "mouse" && e.button !== 0) ||
+      frame.ownGestures.some((b) => inside(b, x, y))
+    ) {
       drag = undefined;
       return;
     }
-    drag = scroller(e);
+    drag = view;
     down = last = e.clientY;
+    if (drag) samples.push({ time: e.timeStamp, y: e.clientY });
+    if (skipNextClick) return;
     if (
       user.state === "logged" &&
       rhythmEnabled() &&
@@ -754,6 +791,9 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     ) {
       if (e.cancelable) e.preventDefault();
       moved = true;
+      const time = e.timeStamp;
+      while (samples.length && time - samples[0].time > 100) samples.shift();
+      samples.push({ time, y: e.clientY });
       move(drag, last - e.clientY, true);
       last = e.clientY;
       return;
@@ -773,17 +813,34 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
   });
   canvas.addEventListener("pointerup", (e) => {
     if (drag && moved) {
-      motion.release(drag.max);
+      const first = samples[0],
+        end = samples[samples.length - 1];
+      let speed = 0;
+      const pause = e.timeStamp - end.time;
+      if (
+        e.pointerType === "touch" &&
+        pause < 85 &&
+        end.time > first.time &&
+        e.clientY >= 0 &&
+        e.clientY <= window.innerHeight &&
+        e.clientX >= 0 &&
+        e.clientX <= window.innerWidth
+      ) {
+        const velocity = (first.y - end.y) / (end.time - first.time);
+        speed =
+          Math.min(5, Math.max(-5, velocity)) * Math.min(1, (85 - pause) / 55);
+      }
+      motion.release(drag.max, speed);
       refresh();
     }
     drag = undefined;
-    if (e.pointerType === "touch" && !moved && runHit(hit(e)))
+    if (e.pointerType === "touch" && !moved && !skipNextClick && runHit(hit(e)))
       skipNextClick = true;
   });
   for (const name of ["pointercancel", "pointerleave"])
     canvas.addEventListener(name, () => {
       if (drag && moved) {
-        motion.release(drag.max);
+        motion.cancel(drag.key);
         refresh();
       }
       drag = undefined;
@@ -806,6 +863,11 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     true,
   );
   canvas.addEventListener("contextmenu", (e) => {
+    if (skipNextClick) {
+      e.preventDefault();
+      return;
+    }
+    motion.cancel();
     const item = hit(e);
     if (item?.menu) {
       e.preventDefault();
