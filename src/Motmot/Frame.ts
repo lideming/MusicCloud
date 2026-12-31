@@ -18,6 +18,7 @@ import { playerFX } from "../Player/PlayerFX";
 import { getRhythmVisual, RhythmVisual, rhythmEnabled } from "../Player/Rhythm";
 import { regions, setupInspector } from "./Inspector";
 import { Flow } from "./Flow";
+import { motion } from "./Motion";
 import { user } from "../API/User";
 
 export type Action = () => unknown;
@@ -169,11 +170,12 @@ export function image(url: string) {
 }
 const offsets = new Map<string, number>();
 export function scrollTo(key: string, offset = 0) {
+  motion.cancel(key);
   offsets.set(key, offset);
   refresh();
 }
 type Hit = Box & { action: Action; menu?: Action };
-type Scroll = Box & { key: string; max: number };
+type Scroll = Box & { key: string; max: number; kinetic: boolean };
 function inside(b: Box, x: number, y: number) {
   return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h;
 }
@@ -189,6 +191,7 @@ export class Frame {
   effects: { draw: MusicDraw; clip?: Box }[] = [];
   needWaveform = false;
   rowStrength = 0;
+  lightSource?: { x: number; y: number; strength: number };
   pressed(cx: number, cy: number, radius: number) {
     return (
       press &&
@@ -504,19 +507,24 @@ export class Frame {
     key: string,
     b: Box,
     total: number,
-    draw: (top: number, offset: number) => void,
+    draw: (top: number, offset: number, speed: number) => void,
+    kinetic = false,
   ) {
-    const max = Math.max(0, total - b.h),
-      offset = Math.max(0, Math.min(max, offsets.get(key) || 0));
+    const max = Math.max(0, total - b.h);
+    const { offset, edge, speed } = motion.sample(
+      key,
+      max,
+      Math.max(0, Math.min(max, offsets.get(key) || 0)),
+    );
     offsets.set(key, offset);
-    this.scrolls.push({ ...b, max, key });
+    this.scrolls.push({ ...b, max, key, kinetic });
     const c = this.ctx;
     c.save();
     c.beginPath();
     c.rect(b.x, b.y, b.w, b.h);
     c.clip();
     this.clip = b;
-    draw(b.y - offset, offset);
+    draw(b.y - offset + edge, offset, speed);
     this.clip = undefined;
     c.restore();
     if (max) {
@@ -571,6 +579,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
           rhythmEnabled() &&
           !reducedMotion.matches &&
           !document.hidden;
+        motion.begin(router.currentStr, animate);
         flow.layout(
           frame,
           logged ? router.currentStr || "home" : "",
@@ -581,6 +590,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
         if (!logged) frame.rect(0, 0, frame.w, frame.h, 0, colors.bg);
         paint(frame);
         frame.toast();
+        if (motion.finish()) refresh();
         c.restore();
         for (const key of Object.keys(this.childMap))
           if (!frame.keys.has(key)) {
@@ -606,6 +616,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
         );
         const now = performance.now();
         const flowing = flow.paint(now, reducedMotion.matches ? null : visual);
+        flow.propagate(now, reducedMotion.matches ? null : visual, frame);
         if (visual && reducedMotion.matches) {
           visual.pulse *= 0.3;
           visual.ambient *= 0.3;
@@ -654,11 +665,13 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     const { x, y } = canvasPoint(ev);
     return frame.scrolls.find((b) => inside(b, x, y));
   };
-  const move = (s: Scroll, delta: number) =>
-    scrollTo(
-      s.key,
-      Math.max(0, Math.min(s.max, (offsets.get(s.key) || 0) + delta)),
-    );
+  const move = (s: Scroll, delta: number, drag = false) => {
+    const current = offsets.get(s.key) || 0;
+    if (motion.enabled && s.kinetic && s.max > 0) {
+      motion.move(s.key, s.max, current, delta, drag);
+      refresh();
+    } else scrollTo(s.key, Math.max(0, Math.min(s.max, current + delta)));
+  };
   canvas.addEventListener(
     "wheel",
     (e) => {
@@ -684,6 +697,8 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     return false;
   };
   canvas.addEventListener("pointerdown", (e) => {
+    motion.cancel();
+    motion.pointer = canvasPoint(e);
     moved = false;
     skipNextClick = false;
     if (e.pointerType === "mouse" && e.button !== 0) {
@@ -716,12 +731,12 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     ) {
       if (e.cancelable) e.preventDefault();
       moved = true;
-      move(drag, last - e.clientY);
+      move(drag, last - e.clientY, true);
       last = e.clientY;
       return;
     }
     if (e.pointerType === "mouse") {
-      const { x, y } = canvasPoint(e);
+      const { x, y } = (motion.pointer = canvasPoint(e));
       // A row and its trailing button can both be hovered. Only crossing a
       // boundary changes the scene; moving within it leaves the cache valid.
       const changed = frame.hits.some(
@@ -734,12 +749,20 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     }
   });
   canvas.addEventListener("pointerup", (e) => {
+    if (drag && moved) {
+      motion.release(drag.max);
+      refresh();
+    }
     drag = undefined;
     if (e.pointerType === "touch" && !moved && runHit(hit(e)))
       skipNextClick = true;
   });
   for (const name of ["pointercancel", "pointerleave"])
     canvas.addEventListener(name, () => {
+      if (drag && moved) {
+        motion.release(drag.max);
+        refresh();
+      }
       drag = undefined;
       if (name === "pointerleave") {
         mx = my = -1;

@@ -292,7 +292,7 @@ export class CoverFlight {
     return this.anchors.get(song);
   }
 
-  private position(now: number) {
+  position(now: number) {
     const flight = this.flight;
     if (!flight) return;
     const to = this.anchors.get(flight.key);
@@ -355,6 +355,38 @@ export class Flow {
   private dirty = true;
   private playing = false;
   readonly flight = new CoverFlight();
+  // A short time-indexed history lets a real accent reach the next visible
+  // surface later. It runs on the audio paint clock, independently of FPS.
+  private times = new Float64Array(80);
+  private light = new Float32Array(80);
+  private head = 0;
+  private count = 0;
+  private source?: { x: number; y: number };
+  propagate(now: number, m: RhythmVisual | null, f: Frame) {
+    const travel = this.flight.position(now);
+    this.source = travel?.strength
+      ? { x: travel.x + travel.size / 2, y: travel.y + travel.size / 2 }
+      : f.lightSource;
+    if (!m || !this.source) {
+      this.count = 0;
+      return;
+    }
+    this.head = (this.head + 1) % this.light.length;
+    this.count = Math.min(this.count + 1, this.light.length);
+    this.times[this.head] = now;
+    this.light[this.head] =
+      m.pulse ** 2 * 0.84 + m.bands[2] * 0.12 + m.bands[4] * 0.04;
+  }
+  reflectedAt(x: number, y: number) {
+    if (!this.source || !this.count) return 0;
+    const d = Math.hypot(x - this.source.x, y - this.source.y);
+    const time = this.times[this.head] - Math.min(440, d * 0.48);
+    for (let n = 0; n < this.count; n++) {
+      const i = (this.head + this.light.length - n) % this.light.length;
+      if (this.times[i] <= time) return this.light[i] / (1 + d * 0.0013);
+    }
+    return 0;
+  }
 
   constructor(private host: HTMLCanvasElement) {
     this.surface.id = "music-flow";

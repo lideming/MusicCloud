@@ -46,7 +46,8 @@ import {
 import { devices, setup as setupDevices } from "./Devices";
 import { manage, details, setup as setupManage } from "./Manage";
 import { setupTrackActions, drawTrackMenu } from "./TrackActions";
-import { coverMotion, meter, playHalo } from "./MusicMotion";
+import { coverMotion, meter, playHalo, reflection } from "./MusicMotion";
+import { Carousel } from "./Carousel";
 import { rhythmEnabled } from "../Player/Rhythm";
 import { trackProgress } from "./TrackProgress";
 
@@ -274,6 +275,7 @@ function sidebarAvatar(f: Frame, x: number, y: number, size: number) {
 function sidebar(f: Frame, w: number, h: number) {
   regions?.add("Sidebar", 0, 0, w, h);
   f.rect(0, 0, w, h, 0, C.soft + "77");
+  reflection(f, { x: 0, y: 0, w, h: 74 }, 0);
   logo(f, 22, 24);
   const links: Icon[] = [
     "home",
@@ -365,6 +367,7 @@ function bar(f: Frame, y: number) {
     center = mobile ? w - 81 : w / 2;
   f.rect(0, y, w, mobile ? 77 : 94, 0, C.paper + "80");
   f.rect(0, y, w, 1, 0, C.line);
+  reflection(f, { x: 0, y, w, h: mobile ? 77 : 94 }, 0);
   const artX = mobile ? 14 : 24,
     artY = y + (mobile ? 14 : 18),
     artSize = mobile ? 48 : 56;
@@ -542,7 +545,8 @@ function home(f: Frame, b: Box) {
     "library",
     { x, y: y + 158, w, h: Math.max(1, h - 158) },
     total,
-    (top, offset) => {
+    (top, offset, speed) => {
+      const carousel = new Carousel(f, "library", top, speed);
       if (!library.lists.length) {
         f.text(
           tr(
@@ -570,9 +574,13 @@ function home(f: Frame, b: Box) {
         for (let c = 0; c < cols; c++) {
           const i = r * cols + c;
           if (i >= library.lists.length) break;
-          const l = library.lists[i],
-            cx = x + c * (cw + gap),
-            cy = ry;
+          const l = library.lists[i];
+          const { x: cx, y: cy } = carousel.position(
+            l.id,
+            i,
+            8 + r * rh,
+            x + c * (cw + gap),
+          );
           regions?.add(
             `Playlist card ${i + 1}`,
             cx,
@@ -586,24 +594,21 @@ function home(f: Frame, b: Box) {
             reducedMotion.matches || !rhythmEnabled()
               ? 0
               : Math.max(-3, Math.min(3, (cy + ch / 2 - y - h / 2) * 0.014));
-          const coverX = cx + (grid ? 14 : 6),
-            coverY = cy + (grid ? 16 : 7) + depth;
+          const coverY = cy + (grid ? 16 : 7) + depth;
           const size = grid ? 72 : 56,
             radius = grid ? 14 : 10;
           const hover = f.hit(cx, cy, cw, grid ? ch - 8 : 70, () =>
             nav("list", l.id),
           );
-          if (grid) {
-            f.rect(
-              cx,
-              cy + (hover ? 4 : 2),
-              cw,
-              ch - 8,
-              16,
-              hover ? "#62282425" : "#4228220c",
-            );
-            f.rect(cx, cy, cw, ch - 8, 16, hover ? C.tint : "#ffffffba");
-          } else if (hover) f.rect(cx, cy, cw, 70, 10, C.soft);
+          const shift = carousel.panel(
+            `card:${l.id}`,
+            { x: cx, y: cy, w: cw, h: grid ? ch - 8 : 70 },
+            hover,
+            false,
+            grid ? 16 : 10,
+            grid,
+          );
+          const coverX = cx + (grid ? 14 : 6) + shift;
           if (
             !coverMotion(
               f,
@@ -644,6 +649,7 @@ function home(f: Frame, b: Box) {
         }
       }
     },
+    true,
   );
 }
 const pages: Record<string, Page> = {

@@ -1,5 +1,5 @@
 import type { RhythmVisual } from "../Player/Rhythm";
-import { Frame, colors as C, reducedMotion } from "./Frame";
+import { type Box, Frame, colors as C, reducedMotion } from "./Frame";
 import { playerCore as player } from "../Player/PlayerCore";
 import { playerFX } from "../Player/PlayerFX";
 import { rhythmEnabled } from "../Player/Rhythm";
@@ -19,6 +19,8 @@ export function coverMotion(
   strength = 1,
   zoom = true,
 ) {
+  if (strength > (f.lightSource?.strength ?? 0))
+    f.lightSource = { x: x + size / 2, y: y + size / 2, strength };
   const hero = size > 180;
   const cover = {
     art,
@@ -144,6 +146,28 @@ export function lyricWave(
     c.stroke();
   });
   return true;
+}
+
+export function reflection(f: Frame, box: Box, radius: number) {
+  const { x, y, w, h } = box,
+    flow = f.flow;
+  if (!flow || reducedMotion.matches || !rhythmEnabled()) return;
+  f.effect((layer) => {
+    const strength = flow.reflectedAt(x + Math.min(90, w / 2), y + h / 2);
+    if (!strength) return;
+    const c = layer.ctx;
+    c.globalAlpha = strength * 0.105;
+    layer.rect(x, y, w, h, radius, flow.ring);
+    c.globalAlpha = strength * 0.34;
+    layer.rect(
+      x + radius,
+      y + h - 3,
+      Math.max(0, w - 2 * radius),
+      2,
+      1,
+      flow.ring,
+    );
+  });
 }
 
 export function rowGlow(f: Frame, x: number, y: number, w: number, h: number) {

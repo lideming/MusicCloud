@@ -287,6 +287,8 @@ for (const mobile of [false, true])
         rows: window.rowPaints,
       }));
     };
+    // Measure the settled layer, after the list has finished entering.
+    await page.waitForTimeout(350);
     const { samples, rows } = await observe();
     assert.equal(
       new Set(samples.map((x) => x.frame)).size,
@@ -547,7 +549,8 @@ for (const mobile of [false, true])
           ),
         deltaY,
       );
-      await paint(page);
+      if (deltaY) await page.waitForTimeout(Math.abs(deltaY) > 500 ? 630 : 440);
+      else await paint(page);
       return page.evaluate(() => musicFrames.at(-1).arts || []);
     };
     const check = async (go, player) => {
@@ -654,6 +657,119 @@ for (const mobile of [false, true])
     assert.deepEqual(
       (await wheel(0)).map((a) => a.size),
       [mobile ? 48 : 56],
+    );
+  });
+
+for (const mobile of [false, true])
+  test(`${mobile ? 'touch' : 'desktop'}: kinetic rows settle, rebound and stay virtual with 20,000 songs`, async (t) => {
+    const page = await setup(t, false, mobile, true);
+    await page.evaluate(() => {
+      const list = mcloud.listIndex.loadedList[2];
+      const tracks = list.tracks;
+      for (let i = 2; i < 20000; i++) {
+        const tr = Object.create(tracks[1]);
+        tr.infoObj = { ...tracks[1].infoObj, id: i + 1, name: 'Kinetic ' + i };
+        tracks.push(tr);
+      }
+      window.access = 0;
+      window.peakReads = 0;
+      list.tracks = new Proxy(tracks, {
+        get(a, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) window.access++;
+          return a[key];
+        },
+      });
+      requestAnimationFrame(function read() {
+        window.peakReads = Math.max(window.peakReads, window.access);
+        window.access = 0;
+        requestAnimationFrame(read);
+      });
+      window.ys = [];
+      const proto = OffscreenCanvasRenderingContext2D.prototype,
+        draw = proto.fillText;
+      proto.fillText = function (text, x, y, ...args) {
+        if (text === '静音' && y < 700) ys.push(y);
+        return draw.call(this, text, x, y, ...args);
+      };
+      window.wheel = (deltaY) =>
+        document
+          .querySelector('#music')
+          .dispatchEvent(
+            new WheelEvent('wheel', {
+              clientX: 315,
+              clientY: 420,
+              deltaY,
+              cancelable: true,
+            }),
+          );
+      mcloud.playerCore.pause();
+    });
+    await page.waitForTimeout(400);
+    const base = await page.evaluate(() => {
+      const y = ys.at(-1);
+      ys = [];
+      wheel(-170);
+      return y;
+    });
+    await page.waitForTimeout(410);
+    const bounce = await page.evaluate(() => ys);
+    assert.ok(
+      Math.max(...bounce) > base + 8 && bounce.at(-1) === base,
+      `edge rebound ${bounce}`,
+    );
+    if (mobile) {
+      const c = await page.context().newCDPSession(page);
+      for (const [type, y] of [
+        ['touchStart', 451],
+        ['touchMove', 435],
+        ['touchMove', 419],
+        ['touchMove', 403],
+        ['touchEnd', 0],
+      ]) {
+        await c.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: y ? [{ x: 130, y }] : [],
+        });
+        if (y) await page.waitForTimeout(18);
+      }
+    } else await page.evaluate(() => wheel(105));
+    await page.waitForTimeout(560);
+    const data = await page.evaluate(() => ({
+      positions: ys.slice(),
+      reads: peakReads,
+    }));
+    assert.ok(data.positions.some((y) => y < base - 2 && y > base - 48));
+    assert.ok(
+      Math.min(...data.positions) < base - 60,
+      'continued past direct drag',
+    );
+    assert.ok(
+      data.reads > 0 && data.reads < 120,
+      `per-frame indexed reads: ${data.reads}`,
+    );
+    t.diagnostic(
+      `20,000 songs: at most ${data.reads} indexed reads in one frame, edge rebound ${Math.max(...bounce) - base}px`,
+    );
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await paint(page);
+    await page.evaluate(() => {
+      ys = [];
+      wheel(-9999);
+    });
+    await paint(page);
+    assert.ok(
+      await page.evaluate((b) => ys.length && ys.every((y) => y === b), base),
+      'no glide with reduced motion',
+    );
+    await page.evaluate(() => {
+      ys = [];
+    });
+    await page.waitForTimeout(200);
+    assert.ok(
+      await page.evaluate(
+        () => ys.length === 0 && mcloud.playerCore.track.id === 1,
+      ),
+      'paused list is idle and dragging did not activate a row',
     );
   });
 
