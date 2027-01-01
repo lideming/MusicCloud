@@ -53,6 +53,15 @@ export function lang(): Lang {
   return cached;
 }
 
+// Older browsers and the project's TS DOM types predate Canvas lang.
+// Call inside a saved paint state so the next label keeps its own language.
+export function setCanvasLang(
+  ctx: CanvasRenderingContext2D & { lang?: string },
+  language: string,
+) {
+  if ("lang" in ctx) ctx.lang = language;
+}
+
 /** Pick one of the three localized strings for the active UI language. */
 export function tr(zh: string, en: string, ja: string): string {
   const current = lang();

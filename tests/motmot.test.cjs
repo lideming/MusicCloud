@@ -742,6 +742,95 @@ test("Motmot touch: hand off to inertia, brake without activating, and resume ly
   assert.equal(await pos("list"), reduced, "no momentum under reduced motion");
 });
 
+test("Motmot lyrics: measure and draw ruby, plain lyrics and translations in their own languages", async (t) => {
+  const { page, click, tracks } = await scene(t);
+  const text = "[0][骨直令海返道花神]{かんじ}[5]。\n/对照译文\n[10]漢字練習";
+  tracks[0].lyrics = "[lang:ja/zh]\n" + text;
+  await seedLogin(page);
+  await page.addInitScript(() => {
+    window.languages = {};
+    for (const { prototype } of [
+      CanvasRenderingContext2D,
+      OffscreenCanvasRenderingContext2D,
+    ]) {
+      for (const method of ["measureText", "fillText"]) {
+        const original = prototype[method];
+        prototype[method] = function (str, ...args) {
+          const seen = (languages[method + str] ??= []);
+          if (!seen.includes(this.lang)) seen.push(this.lang);
+          return original.call(this, str, ...args);
+        };
+      }
+    }
+  });
+  await page.goto(url);
+  await page.waitForFunction(
+    () => mcloud.listIndex.loadedList[2]?.tracks.length === 100,
+  );
+  await frames(page);
+  await click(444, 294);
+  await page.waitForFunction(() => mcloud.playerCore.isPlaying);
+  await page.evaluate(() => {
+    mcloud.playerCore.pause();
+    mcloud.playerCore.currentTime = 1.6;
+  });
+  const nav = async (name) => {
+    await page.evaluate((name) => {
+      window.languages = {};
+      mcloud.router.nav([name]);
+    }, name);
+    await frames(page);
+  };
+  const check = async (source, translation) => {
+    const observed = await page.evaluate(() => languages);
+    for (const method of ["measureText", "fillText"]) {
+      for (const str of ["骨直令海返道花神", "かんじ", "漢字練習"]) {
+        assert.deepEqual(observed[method + str], [source], method + str);
+      }
+      assert.deepEqual(observed[method + "对照译文"], [translation]);
+    }
+    // Prefix measurements come from line breaking, before Frame.text runs.
+    if (observed["fillText0:10"]) {
+      assert.deepEqual(observed["measureText漢字"], [source]);
+      assert.deepEqual(observed["measureText对照"], [translation]);
+    }
+    // A following timestamp, navigation label or native button must not inherit a lyric override.
+    for (const str of ["0:10", "音乐库", "编辑歌词"]) {
+      if (observed["fillText" + str])
+        assert.deepEqual(observed["fillText" + str], ["inherit"]);
+    }
+  };
+  await nav("nowplaying");
+  await check("ja", "zh");
+  await nav("lyrics");
+  await check("ja", "zh");
+  await nav("editlyrics");
+  await click(380, 108);
+  await frames(page);
+  await check("ja", "zh");
+  await page.evaluate((source) => {
+    mcloud.playerCore.track.infoObj.lyrics = source;
+  }, "[lang:zh/ja]\n" + text);
+  await nav("lyrics");
+  await check("zh", "ja");
+  await page.evaluate((source) => {
+    mcloud.playerCore.track.infoObj.lyrics = source;
+  }, "[lang:ja]\n" + text);
+  await nav("nowplaying");
+  await check("ja", "ja");
+  await page.evaluate((source) => {
+    mcloud.playerCore.track.infoObj.lyrics = source;
+  }, text);
+  await nav("nowplaying");
+  await check("zh", "zh");
+  // Keep the same track, raw text and viewport to exercise the cached card.
+  await nav("settings");
+  await click(596, 628);
+  await page.waitForFunction(() => document.body.lang === "ja");
+  await nav("nowplaying");
+  await check("ja", "ja");
+});
+
 test("Motmot Inspector: pick visible canvas rows and native controls without triggering actions", async (t) => {
   const { page, click, enter } = await scene(t, { deviceScaleFactor: 1.25 });
   await page.goto(url);

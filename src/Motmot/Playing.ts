@@ -93,6 +93,8 @@ type LyricLine = {
   time: number;
   text: string;
   translation: string;
+  language?: string;
+  translationLang?: string;
   annotated?: Span[];
   ruby?: RubyLayout;
 };
@@ -125,6 +127,8 @@ function parseLyrics(raw: string): { lines: LyricLine[]; timed: boolean } {
       time,
       text: text || translation,
       translation: text ? translation : '',
+      language: text ? parsed.lang : parsed.translationLang || parsed.lang,
+      translationLang: parsed.translationLang || parsed.lang,
       annotated: line.spans.some((s) => s.ruby) ? line.spans : undefined,
     });
   }
@@ -897,8 +901,13 @@ function drawLyricsCard(
     const line = lines[index];
     if (!line.annotated) return;
     const size = index === cur ? 18 : 14;
-    if (line.ruby?.width !== maxW || line.ruby.size !== size)
-      line.ruby = layoutRuby(f.ctx, line.annotated, maxW, size, 26);
+    const language = line.language || lang();
+    if (
+      line.ruby?.width !== maxW ||
+      line.ruby.size !== size ||
+      line.ruby.language !== language
+    )
+      line.ruby = layoutRuby(f.ctx, line.annotated, maxW, size, 26, language);
     return line.ruby;
   }
   // Drop the previous line first if it would obscure the current cue.
@@ -936,10 +945,22 @@ function drawLyricsCard(
         color,
         weight,
         maxW,
+        'left',
+        line.language || lang(),
       );
     topY += (ruby?.height ?? 26) + 2;
     if (isCur && line.translation && topY + 11 <= textBottom) {
-      f.text(line.translation, x + pad, topY + 5, 12, C.muted, 400, maxW);
+      f.text(
+        line.translation,
+        x + pad,
+        topY + 5,
+        12,
+        C.muted,
+        400,
+        maxW,
+        'left',
+        line.translationLang || lang(),
+      );
       topY += 20;
     }
   }

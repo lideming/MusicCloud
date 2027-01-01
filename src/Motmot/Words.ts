@@ -25,7 +25,7 @@ import {
   toggle,
 } from "./Frame";
 import { library } from "./Library";
-import { tr } from "./Locale";
+import { lang, setCanvasLang, tr } from "./Locale";
 import { regions } from "./Inspector";
 import { lyricWave } from "./MusicMotion";
 import { drawRuby, layoutRuby, RubyLayout, Sweep } from "./LyricRuby";
@@ -115,9 +115,11 @@ function wrapText(
   text: string,
   font: string,
   maxWidth: number,
+  language?: string,
 ): string[] {
   const width = Math.max(16, maxWidth);
   ctx.save();
+  if (language) setCanvasLang(ctx, language);
   ctx.font = font;
   const out: string[] = [];
   const fits = (s: string) => ctx.measureText(s).width <= width;
@@ -163,6 +165,8 @@ function wrapText(
 /* ------------------------------------------------------------------ */
 
 interface Typ {
+  language: string;
+  translationLang: string;
   size: number;
   lineH: number;
   transSize: number;
@@ -173,13 +177,20 @@ interface Typ {
   tsW: number;
 }
 
-function typography(width: number, reading: boolean): Typ {
+function typography(
+  width: number,
+  reading: boolean,
+  language: string,
+  translationLang: string,
+): Typ {
   // Wrap once at the largest size. Adjacent rows can recede without reflow.
   const size =
     (width >= 760 ? 22 : width >= 540 ? 20 : width >= 330 ? 18 : 17) +
     (reading ? (width >= 540 ? 5 : 3) : 0);
   const transSize = Math.max(12, Math.round(size * 0.64));
   return {
+    language,
+    translationLang,
     size,
     lineH: Math.round(size * 1.5),
     transSize,
@@ -210,6 +221,7 @@ interface RowModel {
 
 interface RowLayout {
   source: Lyrics;
+  untimedLabel: string;
   width: number;
   typ: Typ;
   rows: RowModel[];
@@ -218,15 +230,28 @@ interface RowLayout {
 }
 
 function computeLayout(
+  cached: RowLayout | null,
   parsed: Lyrics,
   width: number,
   ctx: CanvasRenderingContext2D,
   untimedLabel: string,
   reading = false,
 ): RowLayout {
+  const language = parsed.lang || lang();
+  const translationLang = parsed.translationLang || language;
+  if (
+    cached?.source === parsed &&
+    cached.width === width &&
+    cached.typ.language === language &&
+    cached.typ.translationLang === translationLang &&
+    cached.untimedLabel === untimedLabel
+  )
+    return cached;
   const typ = typography(
     width,
     reading && parsed.lines.some((line) => line.startTime != null),
+    language,
+    translationLang,
   );
   const textW = Math.max(40, width - typ.tsW - 20);
   const boldFont = `700 ${typ.size}px Arial, sans-serif`;
@@ -242,14 +267,22 @@ function computeLayout(
       line.spans.some((s) => s.timeStamp && s.timeStamp.time > line.startTime!);
     const ruby =
       segmented || line.spans.some((s) => s.ruby)
-        ? layoutRuby(ctx, line.spans, textW, typ.size, typ.lineH, segmented)
+        ? layoutRuby(
+            ctx,
+            line.spans,
+            textW,
+            typ.size,
+            typ.lineH,
+            language,
+            segmented,
+          )
         : undefined;
     const time =
       line.startTime != null && line.startTime >= 0 ? line.startTime : null;
     const timeText = time != null ? clock(time) : untimedLabel;
-    const lines = ruby ? [] : wrapText(ctx, text, boldFont, textW);
+    const lines = ruby ? [] : wrapText(ctx, text, boldFont, textW, language);
     const trans = line.translation
-      ? wrapText(ctx, line.translation, transFont, textW)
+      ? wrapText(ctx, line.translation, transFont, textW, translationLang)
       : [];
     const textH = ruby?.height ?? lines.length * typ.lineH;
     const transH = trans.length ? typ.gap + trans.length * typ.transLineH : 0;
@@ -276,7 +309,15 @@ function computeLayout(
     .filter((r) => r.time != null)
     .sort((a, b) => a.time! - b.time!);
   for (let i = 1; i < timed.length; i++) timed[i - 1].nextTime = timed[i].time!;
-  return { source: parsed, width, typ, rows, timed, bodyH: cursor };
+  return {
+    source: parsed,
+    untimedLabel,
+    width,
+    typ,
+    rows,
+    timed,
+    bodyH: cursor,
+  };
 }
 
 function drawRowText(
@@ -328,6 +369,8 @@ function drawRowText(
       color,
       weight,
       textW,
+      "left",
+      typ.language,
     );
   }
   const ty0 = y + typ.rowPad + row.textH + typ.gap;
@@ -341,6 +384,8 @@ function drawRowText(
       transColor,
       400,
       textW,
+      "left",
+      typ.translationLang,
     );
   }
 }
@@ -1751,11 +1796,9 @@ export const lyrics: Page = (f: Frame, b: Box) => {
     return;
   }
 
-  if (!L.layout || L.layout.source !== source || L.layout.width !== w) {
-    L.layout = computeLayout(source, w, f.ctx, "", true);
-    L.motion = null;
-  }
-  const layout = L.layout;
+  const layout = computeLayout(L.layout, source, w, f.ctx, "", true);
+  if (layout !== L.layout) L.motion = null;
+  L.layout = layout;
   if (!layout.rows.length) {
     if (body.h > 300)
       lyricWave(
@@ -2361,19 +2404,14 @@ function drawEditPreview(f: Frame, box: Box, track: Track, readOnly: boolean) {
   }
   const source = E.parseError ? (E.fallback ?? rawLyrics(E.draft)) : E.parsed;
   if (!source) return;
-  if (
-    !E.previewLayout ||
-    E.previewLayout.source !== source ||
-    E.previewLayout.width !== w
-  ) {
-    E.previewLayout = computeLayout(
-      source,
-      w,
-      f.ctx,
-      readOnly || E.parseError ? "" : tr("未打点", "Unset", "未設定"),
-    );
-  }
-  const layout = E.previewLayout;
+  const layout = computeLayout(
+    E.previewLayout,
+    source,
+    w,
+    f.ctx,
+    readOnly || E.parseError ? "" : tr("未打点", "Unset", "未設定"),
+  );
+  E.previewLayout = layout;
   if (!layout.rows.length) {
     E.scrollBox = null;
     drawCenterState(f, box, {

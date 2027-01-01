@@ -19,6 +19,7 @@ import { getRhythmVisual, RhythmVisual, rhythmEnabled } from "../Player/Rhythm";
 import { regions, setupInspector } from "./Inspector";
 import { Flow } from "./Flow";
 import { motion } from "./Motion";
+import { setCanvasLang } from "./Locale";
 import { user } from "../API/User";
 
 export type Action = () => unknown;
@@ -245,9 +246,14 @@ export class Frame {
     weight = 400,
     max = Infinity,
     align: CanvasTextAlign = "left",
+    language?: string,
   ) {
     if (max <= 0) return;
     const c = this.ctx;
+    if (language) {
+      c.save();
+      setCanvasLang(c, language);
+    }
     c.font = `${weight} ${size}px Arial, sans-serif`;
     c.textAlign = align;
     c.textBaseline = "middle";
@@ -269,6 +275,7 @@ export class Frame {
       str = str.slice(0, l) + "…";
     }
     c.fillText(str, x, y);
+    if (language) c.restore();
   }
   icon(
     d: string,

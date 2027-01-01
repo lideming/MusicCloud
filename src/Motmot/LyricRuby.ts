@@ -1,5 +1,6 @@
 import type { Span } from "../Lyrics/Lyrics";
 import type { Frame } from "./Frame";
+import { setCanvasLang } from "./Locale";
 
 type Segment = { start: number; end?: number; width: number };
 type Run = {
@@ -13,6 +14,7 @@ type Run = {
 export type Sweep = { time: number; next?: number; pending: string };
 type Line = { runs: Run[]; center: number; bottom: number };
 export type RubyLayout = {
+  language: string;
   width: number;
   size: number;
   rubySize: number;
@@ -29,6 +31,7 @@ export function layoutRuby(
   width: number,
   size: number,
   lineHeight: number,
+  language: string,
   timed = false,
 ): RubyLayout {
   let segment: Segment | undefined;
@@ -78,6 +81,7 @@ export function layoutRuby(
     x += w;
   }
   c.save();
+  setCanvasLang(c, language);
   for (const { text, ruby, timeStamp } of spans) {
     // One explicit timestamp can cover plain text, several ruby pairs and
     // multiple wrapped lines. Keep one continuous advance across that group.
@@ -95,7 +99,15 @@ export function layoutRuby(
   }
   finish();
   c.restore();
-  return { width, size, rubySize, lines, height, lastStamp: segment?.start };
+  return {
+    language,
+    width,
+    size,
+    rubySize,
+    lines,
+    height,
+    lastStamp: segment?.start,
+  };
 }
 
 // The preview may have room for only part of a lyric. Never draw a reading
@@ -113,6 +125,7 @@ export function drawRuby(
   const { size, rubySize } = layout;
   const c = f.ctx;
   c.save();
+  setCanvasLang(c, layout.language);
   c.textAlign = "center";
   c.textBaseline = "middle";
   c.fillStyle = color;
