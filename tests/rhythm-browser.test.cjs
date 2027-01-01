@@ -269,6 +269,13 @@ async function nav(page, route) {
   }, route);
   await paint(page);
 }
+function coverCleared(page) {
+  return page.evaluate(() => {
+    const overlay = document.querySelector('#music-overlay');
+    const data = overlay.getContext('2d').getImageData(265, 10, 426, 432).data;
+    return !data.some((v, i) => i % 4 === 3 && v > 0);
+  });
+}
 async function shot(page, name) {
   if (!shots) return;
   fs.mkdirSync(shots, { recursive: true });
@@ -391,19 +398,27 @@ for (const mobile of [false, true])
         );
       };
       window.art = [];
-      const proto = OffscreenCanvasRenderingContext2D.prototype,
-        draw = proto.drawImage;
-      proto.drawImage = function (img, ...args) {
-        if (img.src?.endsWith('/art/0') && args.length === 8 && args[6] > 45) {
-          const m = this.getTransform();
-          window.art.push({
-            x: (args[4] * m.a + m.e) / devicePixelRatio,
-            y: (args[5] * m.d + m.f) / devicePixelRatio,
-            size: (args[6] * m.a) / devicePixelRatio,
-          });
-        }
-        return draw.call(this, img, ...args);
-      };
+      for (const proto of [
+        CanvasRenderingContext2D.prototype,
+        OffscreenCanvasRenderingContext2D.prototype,
+      ]) {
+        const draw = proto.drawImage;
+        proto.drawImage = function (img, ...args) {
+          if (
+            img.src?.endsWith('/art/0') &&
+            args.length === 8 &&
+            args[6] > 45
+          ) {
+            const m = this.getTransform();
+            window.art.push({
+              x: (args[4] * m.a + m.e) / devicePixelRatio,
+              y: (args[5] * m.d + m.f) / devicePixelRatio,
+              size: (args[6] * m.a) / devicePixelRatio,
+            });
+          }
+          return draw.call(this, img, ...args);
+        };
+      }
     });
     await page.waitForFunction(
       () =>
@@ -493,7 +508,7 @@ for (const mobile of [false, true])
   test(`${mobile ? 'touch' : 'desktop'}: one pair of waves travels with the playing cover`, async (t) => {
     const page = await setup(t, false, mobile, true);
     await page.evaluate(() => {
-      const p = OffscreenCanvasRenderingContext2D.prototype;
+      const p = document.querySelector('#music-overlay').getContext('2d');
       const { drawImage, roundRect, stroke, beginPath } = p;
       let art, front, layer;
       p.beginPath = function () {
@@ -692,16 +707,14 @@ for (const mobile of [false, true])
         return draw.call(this, text, x, y, ...args);
       };
       window.wheel = (deltaY) =>
-        document
-          .querySelector('#music')
-          .dispatchEvent(
-            new WheelEvent('wheel', {
-              clientX: 315,
-              clientY: 420,
-              deltaY,
-              cancelable: true,
-            }),
-          );
+        document.querySelector('#music').dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 315,
+            clientY: 420,
+            deltaY,
+            cancelable: true,
+          }),
+        );
       mcloud.playerCore.pause();
     });
     await page.waitForTimeout(400);
@@ -807,16 +820,9 @@ test('the actual brand bars respond to five separate tones and their mix', async
 test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope', async (t) => {
   const page = await setup(t, false, false, true, makeWav(false, true), true);
   await page.evaluate(() => {
-    const proto = OffscreenCanvasRenderingContext2D.prototype;
-    const {
-      beginPath,
-      moveTo,
-      lineTo,
-      quadraticCurveTo,
-      roundRect,
-      fill,
-      stroke,
-    } = proto;
+    const proto = document.querySelector('#music-overlay').getContext('2d');
+    const { beginPath, moveTo, lineTo, quadraticCurveTo, roundRect, stroke } =
+      proto;
     let segments, points, rects, from, curve, side;
     const read = AnalyserNode.prototype.getFloatTimeDomainData;
     AnalyserNode.prototype.getFloatTimeDomainData = function (a) {
@@ -866,10 +872,20 @@ test('cover spectrum, whole-track seek envelope and on-demand lyric oscilloscope
     proto.roundRect = function (x, y, w, h, ...args) {
       if (w === h && w > 300 && this.getTransform().a > 1)
         side = w / 2 - args[0];
-      rects?.push(h);
       return roundRect.call(this, x, y, w, h, ...args);
     };
-    proto.fill = function (...args) {
+    // The seek envelope is owned by the progress strip, not the overlay.
+    const strip = OffscreenCanvasRenderingContext2D.prototype;
+    const { beginPath: beginEnvelope, roundRect: bar, fill } = strip;
+    strip.beginPath = function () {
+      rects = [];
+      return beginEnvelope.call(this);
+    };
+    strip.roundRect = function (x, y, w, h, ...rest) {
+      rects?.push(h);
+      return bar.call(this, x, y, w, h, ...rest);
+    };
+    strip.fill = function (...args) {
       if (rects?.length > 70)
         maps.push({
           range: Math.max(...rects) - Math.min(...rects),
@@ -1024,6 +1040,109 @@ for (const mobile of [false, true])
     await shot(page, mobile ? 'ruby-proof-mobile' : 'ruby-proof');
   });
 
+test('Mounted progress follows media pixels without repainting settled text; paused lyrics restores the bar', async (t) => {
+  const page = await setup(t, false, false, true);
+  await page.evaluate(() => {
+    const p = OffscreenCanvasRenderingContext2D.prototype;
+    const { fillText, clearRect } = p;
+    window.startCount = () => {
+      window.paints = { progress: 0, static: 0, clears: 0 };
+      window.startTime = mcloud.playerCore.currentTime;
+    };
+    startCount();
+    p.fillText = function (text, x, y, ...args) {
+      if (
+        text === '晨光' ||
+        text === '接下来播放' ||
+        text === '音乐库' ||
+        text === '静音'
+      )
+        paints.static++;
+      if (/^0:\d\d$/.test(text) && text !== '0:20') paints.progress++;
+      return fillText.call(this, text, x, y, ...args);
+    };
+    p.clearRect = function (...args) {
+      paints.clears++;
+      return clearRect.apply(this, args);
+    };
+  });
+  const measure = async (name) => {
+    await page.waitForTimeout(800);
+    await page.evaluate(() => startCount());
+    await page.waitForTimeout(1500);
+    const data = await page.evaluate(() => ({
+      ...paints,
+      dt: mcloud.playerCore.currentTime - startTime,
+    }));
+    t.diagnostic(
+      `${name}: ${data.dt.toFixed(2)}s, ${data.progress} progress labels, ${data.static} static labels`,
+    );
+    assert.ok(
+      data.dt > 1 && data.progress > data.dt * 8,
+      'progress follows pixels between timeupdate events',
+    );
+    assert.equal(data.static, 0);
+  };
+  await measure('bar');
+  await page.mouse.click(48, 751);
+  await page.waitForURL('**/#nowplaying');
+  await measure('now playing');
+  await page.evaluate(() => mcloud.playerCore.pause());
+  await page.waitForFunction(() => mcloud.playerCore.audio.paused);
+  await page.waitForTimeout(440);
+  await page.mouse.click(1188, 59);
+  await page.waitForURL('**/#lyrics');
+  await page.waitForTimeout(1000);
+  const button = () =>
+    page.evaluate(() => {
+      const ctx = document.querySelector('#music').getContext('2d');
+      const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+      return {
+        center: pixel(640, 738),
+        edge: pixel(640, 726),
+        cover: pixel(45, 749),
+      };
+    });
+  const paused = await button();
+  assert.ok(
+    paused.center[0] > 230 &&
+      paused.center[3] > 240 &&
+      paused.edge[0] < 80 &&
+      paused.edge[3] > 240,
+    'white play triangle on the dark button',
+  );
+  assert.ok(
+    paused.cover[0] > 200 && paused.cover[1] < 110,
+    'track art is present on the remounted bar',
+  );
+  await page.evaluate(() => startCount());
+  await page.waitForTimeout(720);
+  assert.deepEqual(
+    await page.evaluate(() => paints),
+    { progress: 0, static: 0, clears: 0 },
+    'no idle repaints after the transitions finish',
+  );
+  await page.mouse.click(640, 738);
+  await page.waitForFunction(() => mcloud.playerCore.isPlaying);
+  await page.waitForTimeout(400);
+  assert.ok(
+    (await button()).center[0] < 80,
+    'pause bars leave the center dark',
+  );
+  await nav(page, 'queue');
+  await page.evaluate(() => {
+    window.lengths = new Set();
+    const p = OffscreenCanvasRenderingContext2D.prototype,
+      fill = p.fillRect;
+    p.fillRect = function (x, y, w, h) {
+      if (this.canvas.height === 2 && w < this.canvas.width && h === 2)
+        lengths.add(Math.floor(w));
+      return fill.call(this, x, y, w, h);
+    };
+  });
+  await page.waitForFunction(() => lengths.size > 10);
+});
+
 test('200 BPM: real cover frames, bilingual preview, pause, mute and track changes', async (t) => {
   const page = await setup(t);
   assert.equal(await page.evaluate(() => window.contexts), 1);
@@ -1063,14 +1182,20 @@ test('200 BPM: real cover frames, bilingual preview, pause, mute and track chang
   await page.mouse.click(474, 663);
   await page.waitForFunction(() => !mcloud.playerCore.isPlaying);
   await paint(page);
-  assert.equal(await page.evaluate(() => window.lastCover.waves.length), 0);
+  assert.ok(
+    await coverCleared(page),
+    'the transparent cover overlay was cleared',
+  );
   await page.mouse.click(474, 663);
   await page.waitForFunction(() => window.lastCover.scale > 1.003);
   await page.evaluate(() => {
     mcloud.playerCore.volume = 0;
   });
   await paint(page);
-  assert.equal(await page.evaluate(() => window.lastCover.waves.length), 0);
+  assert.ok(
+    await coverCleared(page),
+    'the transparent cover overlay was cleared',
+  );
   await page.evaluate(() => {
     mcloud.playerCore.volume = 1;
   });
@@ -1214,7 +1339,10 @@ test('initially off stays native; enable during playback, disable, suspend, resu
         () => window.coverFrames.at(-1)?.scale > 1.003,
       );
     else
-      assert.equal(await page.evaluate(() => window.lastCover.waves.length), 0);
+      assert.ok(
+        await coverCleared(page),
+        'the transparent cover overlay was cleared',
+      );
   }
   await page.mouse.click(474, 663);
   await page.waitForFunction(() => mcloud.playerFX.ctx.state === 'suspended');

@@ -818,10 +818,16 @@ test("Motmot lyrics: measure and draw ruby, plain lyrics and translations in the
   }, "[lang:ja]\n" + text);
   await nav("nowplaying");
   await check("ja", "ja");
-  await page.evaluate((source) => {
-    mcloud.playerCore.track.infoObj.lyrics = source;
+  // The route is already nowplaying: publish the same data change as a save.
+  // Navigating to the current URL alone produces no router event.
+  await page.evaluate((lyrics) => {
+    window.languages = {};
+    mcloud.api.onTrackInfoChanged.invoke({
+      ...mcloud.playerCore.track.infoObj,
+      lyrics,
+    });
   }, text);
-  await nav("nowplaying");
+  await frames(page);
   await check("zh", "zh");
   // Keep the same track, raw text and viewport to exercise the cached card.
   await nav("settings");
@@ -861,7 +867,7 @@ test("Motmot Inspector: pick visible canvas rows and native controls without tri
     assert.equal(await pick.getAttribute("aria-pressed"), "false");
     assert.equal(await tree.locator('[aria-selected="true"]').count(), 0);
     assert.equal(await panel.locator(".highlight, .tag").count(), 0);
-    await panel.locator("#overview tbody tr").waitFor();
+    await panel.locator("#overview tbody tr").first().waitFor();
   };
   const selected = (text) =>
     tree

@@ -2045,8 +2045,7 @@ function modalBackdrop(
 ) {
   f.suspendMotion();
   // The overlay owns its scroll region, even where it overlaps the list.
-  f.scrolls.length = 0;
-  f.ownGestures.length = 0;
+  f.suppressScrolls();
   const progress = motion.opening("dialog", card);
   const c=f.ctx;
   c.save();

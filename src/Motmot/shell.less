@@ -6,7 +6,8 @@ body {
   overflow: hidden;
   background: #fcfaf6;
 }
-#music {
+#music,
+#music-overlay {
   position: fixed;
   left: env(safe-area-inset-left);
   top: env(safe-area-inset-top);
@@ -14,6 +15,9 @@ body {
   height: calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   touch-action: none;
   outline: none;
+}
+#music-overlay {
+  pointer-events: none;
 }
 #preload-overlay {
   position: fixed;

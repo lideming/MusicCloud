@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { chromium } = require("playwright");
 
-async function fixture(t, mobile = false) {
+async function fixture(t, mobile = false, count = 2) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({
@@ -20,7 +20,7 @@ async function fixture(t, mobile = false) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
-  const lists = [2, 3].map((id) => ({
+  const lists = Array.from({ length: count }, (_, i) => i + 2).map((id) => ({
     id,
     name: `List ${id}`,
     owner: 1,
@@ -62,6 +62,7 @@ async function fixture(t, mobile = false) {
       ctx.fillText = function (text, x, y, ...rest) {
         // Exclude repeated labels in the desktop sidebar and player bar.
         if (innerWidth < 760 || x >= 240) window.labels.set(text, { x, y });
+        else if (text === "List 2") window.sidebarListY = y;
         return fillText.call(this, text, x, y, ...rest);
       };
     }
@@ -95,8 +96,10 @@ async function fixture(t, mobile = false) {
       });
     if (path === "/api/lists/2")
       return route.fulfill({ json: { ...lists[0], tracks } });
-    if (path === "/api/lists/3") {
-      return route.fulfill({ json: { ...lists[1], tracks: [] } });
+    if (path.startsWith("/api/lists/")) {
+      return route.fulfill({
+        json: { ...lists[Number(path.split("/").pop()) - 2], tracks: [] },
+      });
     }
     if (path === "/api/tracks") {
       const q = searchParams.get("query");
@@ -201,6 +204,18 @@ test("Row identity controls navigation, resume, queue changes and video", async 
       mcloud.playerCore.track?.id === 3 &&
       mcloud.playerCore.state === "playing",
   );
+  // Let the route transition settle, then observe distinct decoded video times.
+  await page.waitForTimeout(600);
+  await page.evaluate(() => {
+    window.videoTimes = new Set();
+    const ctx = OffscreenCanvasRenderingContext2D.prototype;
+    const draw = ctx.drawImage;
+    ctx.drawImage = function (image, ...args) {
+      if (image === mcloud.playerCore.audio) videoTimes.add(image.currentTime);
+      return draw.call(this, image, ...args);
+    };
+  });
+  await page.waitForFunction(() => videoTimes.size >= 8);
 });
 
 test("Right-click, menu capture, keyboard, details modal and add to playlist", async (t) => {
@@ -219,7 +234,8 @@ test("Right-click, menu capture, keyboard, details modal and add to playlist", a
   await clear();
   // Click the underlying Motmot Play all button. This only dismisses the menu.
   await page.mouse.click(474, 175);
-  assert.equal((await label("Item 1")).y, y);
+  // Avoid the duplicated “Item 1” menu heading while its close is pending.
+  assert.equal((await label("Item 2")).y, y + 64);
   assert.equal(
     await page.evaluate(() => mcloud.playerCore.track?.id ?? null),
     null,
@@ -281,6 +297,45 @@ test("Right-click, menu capture, keyboard, details modal and add to playlist", a
   await pick("List 3");
   assert.deepEqual((await added).postDataJSON().trackids, [1]);
   await label("Added to “List 3”");
+});
+
+test("Details advances the current time while the track plays", async (t) => {
+  const { page, pick, label } = await fixture(t);
+  await pick("Item 1");
+  await page.waitForFunction(() => mcloud.playerCore.isPlaying);
+  await page.mouse.click(465, (await label("Item 1")).y, { button: "right" });
+  await pick("Track details");
+  await page.waitForURL("**/#details/1");
+  await page.waitForFunction(
+    () =>
+      Array.from(labels.keys()).filter((k) => k.startsWith("Now 0:")).length >=
+      2,
+  );
+});
+
+test("Scrolling a long Add to playlist picker reaches the last destination without moving the page underneath", async (t) => {
+  const { page, label, pick, clear } = await fixture(t, false, 24);
+  await page.mouse.click(447, (await label("Item 1")).y, { button: "right" });
+  await pick("Add to playlist");
+  await label("Choose a playlist for “Item 1”");
+  const first = await label("List 2");
+  const before = await page.evaluate(() => sidebarListY);
+  await page.mouse.move(93, 451);
+  await page.mouse.wheel(0, 150);
+  await page.waitForTimeout(240);
+  assert.equal(await page.evaluate(() => sidebarListY), before);
+  await page.mouse.move(first.x + 20, first.y + 75);
+  await page.waitForTimeout(220);
+  await clear();
+  await page.mouse.wheel(0, 1800);
+  const last = await label("List 25");
+  assert.ok(last.y > first.y && last.y < 700);
+  assert.equal(await page.evaluate(() => labels.has("List 2")), false);
+  const added = page.waitForRequest(
+    (r) => r.method() === "PUT" && r.url().endsWith("/lists/25"),
+  );
+  await pick("List 25");
+  assert.deepEqual((await added).postDataJSON().trackids, [1]);
 });
 
 test("Menu links and downloads use the targeted track; resize dismisses the menu", async (t) => {

@@ -114,6 +114,10 @@ type Menu = {
   columns: number;
 };
 let menu: Menu | undefined;
+let menuRepaint: (() => void) | undefined;
+export function setTrackMenuRepaint(repaint?: () => void) {
+  menuRepaint = repaint;
+}
 let canvas: HTMLCanvasElement;
 let anchor = { x: 0, y: 0 };
 function close() {
@@ -236,7 +240,8 @@ export function setupTrackActions(surface: HTMLCanvasElement): void {
       canvas.style.cursor = i >= 0 ? "pointer" : "";
       if (menu.index !== i) {
         menu.index = i;
-        refresh();
+        if (menuRepaint) menuRepaint();
+        else refresh();
       }
     },
     true,
@@ -283,16 +288,27 @@ export function setupTrackActions(surface: HTMLCanvasElement): void {
           break;
         }
       }
-      refresh();
+      if (menuRepaint) menuRepaint();
+      else refresh();
     },
     true,
   );
 }
 
+export function trackMenuOpen(): boolean {
+  return !!menu;
+}
+export function trackMenuSignature(): string {
+  return menu
+    ? `${menu.track.id}:${menu.items.length}:${menu.index}:${menu.columns}:${Math.round(menu.panel.w)}:${Math.round(menu.panel.h)}`
+    : "";
+}
 export function drawTrackMenu(f: Frame): void {
   if (!menu) return;
   f.suspendMotion();
-  f.scrolls.length = 0;
+  // Capture listeners own the menu until close(), including wheel and touch.
+  // Keep the prior hit map usable immediately after an Escape or outside tap.
+  motion.cancel();
   const { track, items, index } = menu;
   const mobile = f.mobile;
   const columns = f.w >= 480 && f.h < 88 + items.length * 38 ? 2 : 1;

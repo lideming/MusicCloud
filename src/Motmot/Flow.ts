@@ -245,6 +245,7 @@ export class CoverFlight {
     const now = performance.now();
     if (!animate || w !== this.width || h !== this.height) {
       this.previous = this.flight = this.row = undefined;
+      this.anchors = new Map();
     } else if (route !== this.route) {
       if (this.flight) {
         const current = this.position(now);
@@ -269,11 +270,16 @@ export class CoverFlight {
           this.row = undefined;
         }
       }
+      this.anchors = new Map();
     } else this.previous = undefined;
     this.route = route;
     this.width = w;
     this.height = h;
-    this.anchors = new Map();
+  }
+  clear() {
+    const moving = !!this.flight;
+    this.flight = this.previous = this.row = undefined;
+    return moving;
   }
 
   place(key: string, dest: Cover) {
@@ -331,12 +337,6 @@ export class CoverFlight {
     paintCover(f, pos, visual, ring, true);
     if (done) refresh();
     return !done;
-  }
-
-  settle(f: Frame) {
-    const to = this.flight && this.anchors.get(this.flight.key);
-    if (to) f.cover(to.art, to.x, to.y, to.size, to.radius);
-    this.flight = this.previous = undefined;
   }
 }
 
@@ -403,7 +403,7 @@ export class Flow {
   }
 
   layout(
-    f: Frame,
+    f: Pick<Frame, "w" | "h">,
     route: string,
     track: Art,
     img: HTMLImageElement | null,

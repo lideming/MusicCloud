@@ -1,6 +1,43 @@
 import { playerCore as player } from '../Player/PlayerCore';
 import type { Track } from '../Track/Track';
 import { colors, Frame, refresh } from './Frame';
+import { Element } from 'motmot/core';
+import { watchClock, progressKey } from './PlaybackClock';
+
+export class QueueProgress extends Element<{ trackId: number }> {
+  state = { tick: 0 };
+  private last = '';
+  private unwatch?: () => void;
+  created() {
+    this.unwatch = watchClock(() => {
+      if (this.last !== progressKey(this.config.width * this.PR, false))
+        this.setState({ tick: this.state.tick + 1 });
+    });
+  }
+  destroyed() {
+    this.unwatch?.();
+  }
+  render() {
+    return () => {
+      void this.state.tick;
+      void this.props.trackId;
+      const width = this.config.width * this.PR;
+      this.last = progressKey(width, false);
+      const d = player.duration;
+      if (!Number.isFinite(d) || !d) return;
+      const c = this.context;
+      c.fillStyle = colors.line;
+      c.fillRect(0, 0, width, 2 * this.PR);
+      c.fillStyle = colors.accent;
+      c.fillRect(
+        0,
+        0,
+        Math.max(2 * this.PR, (width * (player.currentTime || 0)) / d),
+        2 * this.PR,
+      );
+    };
+  }
+}
 
 // Track shares the request with normalization and preloading. Keep only its
 // display envelope here; null covers both pending and unavailable maps.

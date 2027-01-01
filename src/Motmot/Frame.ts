@@ -12,18 +12,17 @@ import {
 import { router } from "../Infra/Router";
 import { Toast } from "../Infra/viewlib";
 import { api } from "../API/Api";
-import { Track } from "../Track/Track";
 import { playerCore as player } from "../Player/PlayerCore";
-import { playerFX } from "../Player/PlayerFX";
-import { getRhythmVisual, RhythmVisual, rhythmEnabled } from "../Player/Rhythm";
+import { type RhythmVisual, rhythmEnabled } from "../Player/Rhythm";
 import { regions, setupInspector } from "./Inspector";
 import { Flow } from "./Flow";
 import { motion } from "./Motion";
 import { setCanvasLang } from "./Locale";
 import { user } from "../API/User";
+import { stage, inside, type Owner, type Hit, type Scroll } from "./Stage";
 
-export type Action = () => unknown;
-export type Box = { x: number; y: number; w: number; h: number };
+import type { Action, Box } from "./Stage";
+export type { Action, Box } from "./Stage";
 export type Page = (f: Frame, b: Box) => void;
 export const colors = {
   bg: "#fcfaf6",
@@ -55,28 +54,25 @@ export const nav = (...path: (string | number)[]) =>
   router.nav(path.map(String));
 export const path = () => router.current || [];
 let root: Element;
+export function setRoot(node: Element) {
+  root = node;
+}
 export function canvasPoint(event: MouseEvent) {
   return clientPoint(root, event);
 }
-let pending = false;
-let revision = 0;
 export function refresh() {
-  if (!root || pending) return;
-  pending = true;
-  // Motmot schedules the animation frame. Coalesce mutations only until the
-  // current paint or event handler completes, avoiding a second frame of lag.
-  queueMicrotask(() => {
-    pending = false;
-    root.setState({ frame: ++revision });
-  });
+  if (!root) return;
+  stage.refresh();
 }
 let message = "",
   timer = 0,
-  messageAction: Action | null = null;
+  messageAction: Action | null = null,
+  toastSerial = 0;
 export function notify(text: unknown, timeout = 3600, action?: Action) {
   const raw = text instanceof Error ? text.message : String(text ?? "");
   message = raw.replace(/\s+/g, " ").trim();
   messageAction = action || null;
+  toastSerial++;
   clearTimeout(timer);
   timer = 0;
   if (!message) {
@@ -93,6 +89,20 @@ export function notify(text: unknown, timeout = 3600, action?: Action) {
     Math.max(1200, timeout),
   );
   refresh();
+}
+export function currentToast() {
+  return message
+    ? { message, action: messageAction, serial: toastSerial }
+    : undefined;
+}
+export function clickToast() {
+  const action = messageAction;
+  message = "";
+  messageAction = null;
+  clearTimeout(timer);
+  timer = 0;
+  if (action) act(action);
+  else refresh();
 }
 export function installToastBridge() {
   const makeToast = (text: unknown, timeout?: number) => {
@@ -158,11 +168,15 @@ export function toggle() {
   else if (player.track) return player.play();
 }
 const images = new Map<string, HTMLImageElement>();
+export let imageRevision = 0;
 export function image(url: string) {
   let img = images.get(url);
   if (!img) {
     img = new Image();
-    img.onload = refresh;
+    img.onload = () => {
+      imageRevision++;
+      refresh();
+    };
     img.src = api.processUrl(url);
     if (images.size >= 150) images.delete(images.keys().next().value);
   } else images.delete(url);
@@ -173,26 +187,31 @@ const offsets = new Map<string, number>();
 export function scrollTo(key: string, offset = 0) {
   motion.cancel(key);
   offsets.set(key, offset);
-  refresh();
-}
-type Hit = Box & { action: Action; menu?: Action; inScroll: boolean };
-type Scroll = Box & { key: string; max: number; kinetic: boolean };
-function inside(b: Box, x: number, y: number) {
-  return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h;
+  if (!stage.scrollChanged(key)) refresh();
 }
 let mx = -1,
   my = -1;
 let press: { x: number; y: number; route: string } | undefined;
 type MusicDraw = (f: Frame, visual: RhythmVisual) => void;
 export const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const emptySpectrum = new Float32Array(0);
 export class Frame {
   // These decorations are drawn over the cached scene without changing hits,
   // child controls or the current scroll layout. Capture each scroll clip here.
-  effects: { draw: MusicDraw; clip?: Box }[] = [];
+  readonly effects: { draw: MusicDraw; clip?: Box }[] = [];
+  readonly hits: Hit[] = [];
+  readonly scrolls: Scroll[] = [];
+  readonly ownGestures: Box[] = [];
+  readonly keys = new Set<string>();
   needWaveform = false;
-  rowStrength = 0;
+  blocksScroll = false;
+  addedRowStrength = 0;
   lightSource?: { x: number; y: number; strength: number };
+  get rowStrength() {
+    return Math.min(1, stage.rowStrength(this.owner) + this.addedRowStrength);
+  }
+  addRowStrength(v: number) {
+    this.addedRowStrength += v;
+  }
   pressed(cx: number, cy: number, radius: number) {
     return (
       press &&
@@ -203,15 +222,15 @@ export class Frame {
   }
   suspendMotion() {
     this.effects.length = 0;
-    this.flow?.flight.settle(this);
+    if (this.flow?.flight.clear()) stage.wakeAll();
+  }
+  suppressScrolls() {
+    this.scrolls.length = this.hits.length = this.ownGestures.length = 0;
+    this.blocksScroll = true;
   }
   effect(draw: MusicDraw) {
     this.effects.push({ draw, clip: this.clip });
   }
-  hits: Hit[] = [];
-  scrolls: Scroll[] = [];
-  ownGestures: Box[] = [];
-  keys = new Set<string>();
   clip?: Box;
   mobile: boolean;
   constructor(
@@ -219,6 +238,8 @@ export class Frame {
     readonly w: number,
     readonly h: number,
     readonly flow?: Flow,
+    readonly owner?: Owner,
+    readonly box: Box = { x: 0, y: 0, w, h },
   ) {
     this.mobile = w < 760;
   }
@@ -390,7 +411,12 @@ export class Frame {
     c.save();
     c.resetTransform();
     useElement<P>(type, { key, width: w, height: h, alpha: true })(props).paste(
-      { x, y, replaceProps: true, snapToPixel: true },
+      {
+        x: x - this.box.x,
+        y: y - this.box.y,
+        replaceProps: true,
+        snapToPixel: true,
+      },
     );
     c.restore();
   }
@@ -482,7 +508,7 @@ export class Frame {
       step,
       onChange: (v) => {
         change(v);
-        refresh();
+        if (this.owner) stage.wake(this.owner);
       },
     });
   }
@@ -563,140 +589,18 @@ export class Frame {
       );
     }
   }
-  toast() {
-    if (!message) return;
-    this.suspendMotion();
-    const w = Math.min(460, this.w - 24),
-      x = (this.w - w) / 2;
-    const click = () => {
-      const action = messageAction;
-      message = "";
-      messageAction = null;
-      clearTimeout(timer);
-      timer = 0;
-      if (action) act(action);
-      else refresh();
-    };
-    const hover = messageAction && this.hit(x, 14, w, 42, click);
-    regions?.add("Notification", x, 14, w, 42);
-    const open = motion.opening("toast", { x, y: 14, w, h: 42 });
-    const c = this.ctx;
-    c.save();
-    c.globalAlpha = open;
-    c.translate(
-      (motion.trigger.x - this.w / 2) * (1 - open) * 0.12,
-      (motion.trigger.y - 35) * (1 - open) * 0.09,
-    );
-    this.rect(x, 14, w, 42, 12, hover ? colors.accent : colors.dark);
-    this.text(message, this.w / 2, 35, 14, "white", 500, w - 24, "center");
-    c.restore();
-  }
 }
-export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
-  let frame: Frame;
-  const flow = new Flow(canvas);
-  class Scene extends Element {
-    render() {
-      const scene = () => {
-        void this.state.frame;
-        const c = this.context;
-        c.save();
-        c.scale(this.PR, this.PR);
-        frame = new Frame(c, this.config.width, this.config.height, flow);
-        regions?.begin(frame);
-        const logged = user.state === "logged";
-        const track = logged ? player.track : null;
-        const url = track?.thumburl || track?.picurl;
-        const animate =
-          logged &&
-          rhythmEnabled() &&
-          !reducedMotion.matches &&
-          !document.hidden;
-        motion.begin(router.currentStr, animate, reducedMotion.matches);
-        flow.layout(
-          frame,
-          logged ? router.currentStr || "home" : "",
-          track,
-          url ? image(url) : null,
-          animate,
-        );
-        if (!logged) frame.rect(0, 0, frame.w, frame.h, 0, colors.bg);
-        paint(frame);
-        frame.toast();
-        if (motion.finish(frame)) refresh();
-        c.restore();
-        for (const key of Object.keys(this.childMap))
-          if (!frame.keys.has(key)) {
-            this.childMap[key].destroy();
-            delete this.childMap[key];
-          }
-      };
-      const music = () => {
-        void this.state.frame;
-        void this.state.music;
-        const active =
-          frame.effects.length &&
-          player.track &&
-          player.state === "playing" &&
-          player.volume > 0 &&
-          !player.audio.muted &&
-          !player.audio.seeking &&
-          !document.hidden &&
-          !playerFX.isNativeAudioBypass;
-        const visual = getRhythmVisual(
-          active ? playerFX.gainNode : undefined,
-          frame.needWaveform && !reducedMotion.matches,
-        );
-        const now = performance.now();
-        const flowing = flow.paint(now, reducedMotion.matches ? null : visual);
-        flow.propagate(now, reducedMotion.matches ? null : visual, frame);
-        if (visual && reducedMotion.matches) {
-          visual.pulse *= 0.3;
-          visual.ambient *= 0.3;
-          visual.spectrum = emptySpectrum;
-          for (let i = 0; i < visual.bands.length; i++) visual.bands[i] *= 0.3;
-        }
-        const c = this.context;
-        const layer = new Frame(c, frame.w, frame.h);
-        c.save();
-        c.scale(this.PR, this.PR);
-        if (visual)
-          for (const { draw, clip } of frame.effects) {
-            c.save();
-            if (clip) {
-              c.beginPath();
-              c.rect(clip.x, clip.y, clip.w, clip.h);
-              c.clip();
-            }
-            draw(layer, visual);
-            c.restore();
-          }
-        const moving = flow.flight.draw(layer, now, visual, flow.ring, refresh);
-        c.restore();
-        if (!visual && !flowing && !moving) return;
-        // Motmot coalesces this with any UI update scheduled for the next frame.
-        queueMicrotask(() => this.setState({ music: ++revision }));
-      };
-      return [scene, music];
-    }
-  }
-  root = new Scene({ canvas, autoResize: true, direct: false, alpha: true });
+export function attachInput(canvas: HTMLCanvasElement, roots?: Element[]) {
   reducedMotion.addEventListener("change", refresh);
-  root.init({});
-  void setupInspector?.(root, refresh);
-  const hitAt = (x: number, y: number) => {
-    for (let i = frame.hits.length - 1; i >= 0; i--) {
-      const item = frame.hits[i];
-      if (inside(item, x, y)) return item;
-    }
-  };
+  if (roots) void setupInspector?.(roots, refresh, () => stage.wakeAll());
+  const hitAt = (x: number, y: number) => stage.hitAt(x, y);
   const hit = (ev: MouseEvent) => {
     const { x, y } = canvasPoint(ev);
     return hitAt(x, y);
   };
   const scroller = (ev: MouseEvent) => {
     const { x, y } = canvasPoint(ev);
-    return frame.scrolls.find((b) => inside(b, x, y));
+    return stage.scrollAt(x, y);
   };
   const move = (s: Scroll, delta: number, drag = false) => {
     const current = offsets.get(s.key) || 0;
@@ -705,7 +609,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
       s.max > 0
     ) {
       motion.move(s.key, s.max, current, delta, drag);
-      refresh();
+      stage.scrollChanged(s.key);
     } else scrollTo(s.key, Math.max(0, Math.min(s.max, current + delta)));
   };
   canvas.addEventListener(
@@ -733,8 +637,6 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     }
     return false;
   };
-  // Motmot sliders listen for touchstart before the compatibility click. A
-  // braking touch cannot start their drag, toggle a switch or activate a row.
   canvas.addEventListener(
     "touchstart",
     (e) => {
@@ -751,13 +653,12 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
   );
   canvas.addEventListener("pointerdown", (e) => {
     const view = scroller(e);
-    // Fixed actions over a scroll (for example Back to now) still work.
     skipNextClick =
       e.pointerType === "touch" &&
       !!view &&
       motion.gliding(view.key) &&
       hit(e)?.inScroll !== false;
-    if (skipNextClick) refresh();
+    if (skipNextClick && view) stage.scrollChanged(view.key);
     motion.cancel();
     motion.trigger = motion.pointer = canvasPoint(e);
     moved = false;
@@ -765,7 +666,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     const { x, y } = motion.pointer;
     if (
       (e.pointerType === "mouse" && e.button !== 0) ||
-      frame.ownGestures.some((b) => inside(b, x, y))
+      stage.ownsGesture(x, y)
     ) {
       drag = undefined;
       return;
@@ -781,12 +682,11 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
       hit(e)
     ) {
       const start = (press = { ...canvasPoint(e), route: router.currentStr });
-      refresh();
-      // Also show a short press for quick taps completed between two paints.
+      stage.wakeOwnersAt(start.x, start.y);
       setTimeout(() => {
         if (start !== press) return;
         press = undefined;
-        refresh();
+        stage.wakeOwnersAt(start.x, start.y);
       }, 110);
     }
   });
@@ -806,16 +706,12 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
       return;
     }
     if (e.pointerType === "mouse") {
+      const previous = { x: mx, y: my };
       const { x, y } = (motion.pointer = canvasPoint(e));
-      // A row and its trailing button can both be hovered. Only crossing a
-      // boundary changes the scene; moving within it leaves the cache valid.
-      const changed = frame.hits.some(
-        (b) => inside(b, mx, my) !== inside(b, x, y),
-      );
       mx = x;
       my = y;
       canvas.style.cursor = hitAt(mx, my) ? "pointer" : "";
-      if (changed) refresh();
+      stage.hoverChanged(x, y, previous);
     }
   });
   canvas.addEventListener("pointerup", (e) => {
@@ -838,7 +734,7 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
           Math.min(5, Math.max(-5, velocity)) * Math.min(1, (85 - pause) / 55);
       }
       motion.release(drag.max, speed);
-      refresh();
+      stage.scrollChanged(drag.key);
     }
     drag = undefined;
     if (e.pointerType === "touch" && !moved && !skipNextClick && runHit(hit(e)))
@@ -848,12 +744,13 @@ export function mount(canvas: HTMLCanvasElement, paint: (f: Frame) => void) {
     canvas.addEventListener(name, () => {
       if (drag && moved) {
         motion.cancel(drag.key);
-        refresh();
+        stage.scrollChanged(drag.key);
       }
       drag = undefined;
       if (name === "pointerleave") {
+        const previous = { x: mx, y: my };
         mx = my = -1;
-        refresh();
+        stage.hoverChanged(-1, -1, previous);
       }
     });
   canvas.addEventListener(

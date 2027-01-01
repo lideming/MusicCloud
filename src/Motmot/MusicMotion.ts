@@ -73,7 +73,7 @@ export function rowCover(
       : 1;
     if (visible > 0) {
       const strength = Math.min(1 - f.rowStrength, visible);
-      f.rowStrength += strength;
+      f.addRowStrength(strength);
       if (coverMotion(f, key, track, x, y, size, radius, strength)) return;
     }
   }

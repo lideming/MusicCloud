@@ -18,7 +18,7 @@ import {
   rowCover,
   lyricWave,
 } from './MusicMotion';
-import { trackProgress } from './TrackProgress';
+import { QueueProgress, trackProgress } from './TrackProgress';
 import { Carousel } from './Carousel';
 import { motion } from './Motion';
 import { Track } from '../Track/Track';
@@ -38,7 +38,7 @@ import {
   scrollTo,
 } from './Frame';
 
-const ICON = {
+export const ICON = {
   back: 'M15 5L8 12L15 19',
   play: 'M8 5L19 12L8 19Z',
   pause: 'M6.5 5H10V19H6.5ZM14 5H17.5V19H14Z',
@@ -80,9 +80,8 @@ function loopShort(mode: PlayingLoopMode): string {
   }
 }
 
-const PROG_H = 48;
-const SEC_H = 38;
-const FETCH_PREVIEW = 34;
+export const PROG_H = 48;
+export const SEC_H = 38;
 
 function clamp(v: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, v));
@@ -135,7 +134,7 @@ function parseLyrics(raw: string): { lines: LyricLine[]; timed: boolean } {
   return { lines, timed };
 }
 
-function ensureLyrics(track: Track | null): LyricState | null {
+export function ensureLyrics(track: Track | null): LyricState | null {
   if (!track) return null;
   const raw = track.lyrics;
   const cached = lyricCache.get(track.id);
@@ -191,7 +190,7 @@ function ensureLyrics(track: Track | null): LyricState | null {
   return state;
 }
 
-function lyricIndex(state: LyricState, time: number): number {
+export function lyricIndex(state: LyricState, time: number): number {
   if (state.status !== 'ready' || !state.timed) return -1;
   let index = -1;
   for (let i = 0; i < state.lines.length; i++) {
@@ -251,13 +250,13 @@ function upcomingTracks(q: QueueModel, count: number): Track[] {
   return out;
 }
 
-function playToggle() {
+export function playToggle() {
   if (!player.track) return;
   if (player.isPlaying) player.pause();
   else player.play();
 }
 
-function goBack() {
+export function goBack() {
   if (router.currentIdx > 1) window.history.back();
   else nav('home');
 }
@@ -280,20 +279,20 @@ function textWidth(f: Frame, text: string, size: number, weight: number) {
   return w;
 }
 
-function unknownSong() {
+export function unknownSong() {
   return tr('未知歌曲', 'Unknown track', '不明な曲');
 }
-function unknownArtist() {
+export function unknownArtist() {
   return tr('未知艺人', 'Unknown artist', '不明なアーティスト');
 }
-function restoringLabel() {
+export function restoringLabel() {
   return tr('正在恢复队列…', 'Restoring queue…', 'キューを復元中…');
 }
-function singlePlayLabel() {
+export function singlePlayLabel() {
   if (user.restoringQueue) return restoringLabel();
   return tr('单曲播放', 'Single track', '単曲再生');
 }
-function playlistMeta(name: string) {
+export function playlistMeta(name: string) {
   return `${tr('歌单', 'Playlist', 'プレイリスト')} · ${name}`;
 }
 function albumMeta(name: string) {
@@ -492,7 +491,7 @@ function textButton(
   );
 }
 
-type TransportCfg = {
+export type TransportCfg = {
   cy: number;
   playCx: number;
   playD: number;
@@ -506,7 +505,7 @@ type TransportCfg = {
   queueD: number;
 };
 
-function drawTransport(f: Frame, cfg: TransportCfg) {
+export function drawTransport(f: Frame, cfg: TransportCfg) {
   const { cy, playCx, playD, sideD, gapT, compact, queueCx, queueD } = cfg;
   drawModePill(f, cfg.modeX, cy, cfg.modeW, cfg.modeH, compact);
 
@@ -548,13 +547,7 @@ function drawTransport(f: Frame, cfg: TransportCfg) {
   });
 }
 
-function drawProgress(
-  f: Frame,
-  x: number,
-  y: number,
-  w: number,
-  t: Track | null,
-) {
+export function drawProgress(f: Frame, x: number, y: number, w: number) {
   const rawDuration = player.duration || 0;
   const dur = isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
   let time = player.currentTime || 0;
@@ -573,11 +566,9 @@ function drawProgress(
     w * 0.4,
     'right',
   );
-  void t;
-  return PROG_H;
 }
 
-function drawSecondary(
+export function drawSecondary(
   f: Frame,
   x: number,
   y: number,
@@ -623,7 +614,7 @@ function drawSecondary(
   );
 }
 
-function drawCoverHero(
+export function drawCoverHero(
   f: Frame,
   t: Track,
   x: number,
@@ -753,7 +744,7 @@ function drawCoverHero(
   }
 }
 
-function drawLyricsCard(
+export function drawLyricsCard(
   f: Frame,
   x: number,
   y: number,
@@ -966,7 +957,7 @@ function drawLyricsCard(
   }
 }
 
-function drawQueueCard(
+export function drawQueueCard(
   f: Frame,
   x: number,
   y: number,
@@ -1098,7 +1089,7 @@ function drawQueueCard(
   void t;
 }
 
-function infoMeta(t: Track): string {
+export function infoMeta(t: Track): string {
   const list = t._bind?.list;
   const parts: string[] = [];
   if (t.album) parts.push(albumMeta(t.album));
@@ -1106,7 +1097,7 @@ function infoMeta(t: Track): string {
   return parts.join('   ·   ');
 }
 
-function drawTopBar(f: Frame, bx: number, bw: number, t: Track | null) {
+export function drawTopBar(f: Frame, bx: number, bw: number, t: Track | null) {
   const cy = 28;
   const hover = f.hit(bx, 6, 44, 44, goBack);
   if (hover) f.rect(bx, 6, 44, 44, 22, C.soft);
@@ -1134,7 +1125,7 @@ function drawTopBar(f: Frame, bx: number, bw: number, t: Track | null) {
   f.text(sub, cx, cy + 17, 11, C.muted, 400, max, 'center');
 }
 
-function drawEmpty(f: Frame, b: Box, full: boolean) {
+export function drawEmpty(f: Frame, b: Box, full: boolean) {
   const pad = b.w < 350 ? 16 : Math.max(20, Math.min(30, b.w * 0.055));
   const bx = full ? b.x + pad : b.x;
   const bw = full ? b.w - 2 * pad : b.w;
@@ -1208,333 +1199,6 @@ function drawEmpty(f: Frame, b: Box, full: boolean) {
   );
 }
 
-function drawWide(f: Frame, b: Box, t: Track) {
-  const leftW = Math.min(440, Math.max(300, b.w * 0.4));
-  const gapCol = Math.max(26, Math.min(44, b.w * 0.036));
-  const rx = b.x + leftW + gapCol;
-  const rw = b.x + b.w - rx;
-  const lx = b.x;
-  const cx = lx + leftW / 2;
-
-  const titleSize = leftW < 340 ? 23 : 26;
-  const titleH = titleSize + 6;
-  const infoH = titleH + 6 + 20 + 4 + 16;
-  const infoGap = 18;
-  const g2 = 14;
-  const playD = 66;
-  const sideD = 46;
-  const ctrlH = playD;
-  const g3 = 16;
-  const g4 = 14;
-  const fixed = infoGap + infoH + g2 + PROG_H + g3 + ctrlH + g4 + SEC_H;
-  const coverS = Math.max(120, Math.min(leftW, b.h - fixed - 22));
-  const totalH = coverS + fixed;
-  let y = b.y + Math.max(0, (b.h - totalH) * 0.44);
-
-  drawCoverHero(
-    f,
-    t,
-    cx - coverS / 2,
-    y - 9,
-    coverS,
-    Math.round(clamp(coverS * 0.065, 18, 28)),
-    playToggle,
-  );
-  y += coverS + infoGap;
-
-  f.text(
-    t.name || unknownSong(),
-    cx,
-    y + titleH / 2,
-    titleSize,
-    C.ink,
-    700,
-    leftW,
-    'center',
-  );
-  y += titleH + 6;
-  f.text(
-    t.artist || unknownArtist(),
-    cx,
-    y + 10,
-    15,
-    C.muted,
-    500,
-    leftW,
-    'center',
-  );
-  y += 20 + 4;
-  f.text(infoMeta(t), cx, y + 8, 12, C.faint, 400, leftW, 'center');
-  y += 16 + g2;
-
-  y += drawProgress(f, lx, y, leftW, t) + g3;
-  drawTransport(f, {
-    cy: y + ctrlH / 2,
-    playCx: cx,
-    playD,
-    sideD,
-    gapT: 14,
-    compact: false,
-    modeX: lx,
-    modeW: 70,
-    modeH: 32,
-    queueCx: lx + leftW - sideD / 2,
-    queueD: sideD,
-  });
-  y += ctrlH + g4;
-  drawSecondary(f, lx, y, leftW, false, t);
-
-  const cardGap = 18;
-  const cardsH = Math.max(220, b.h - 16);
-  let lyH = Math.min(280, Math.max(170, cardsH * 0.38));
-  let qcH = cardsH - lyH - cardGap;
-  if (qcH < 170) {
-    lyH = Math.max(140, cardsH - 170 - cardGap);
-    qcH = cardsH - lyH - cardGap;
-  }
-  drawLyricsCard(f, rx, b.y, rw, lyH, t);
-  drawQueueCard(f, rx, b.y + lyH + cardGap, rw, qcH, t);
-}
-
-function drawSingle(f: Frame, b: Box, t: Track, full: boolean) {
-  const pad = b.w < 350 ? 16 : Math.max(20, Math.min(30, b.w * 0.055));
-  const contentW = full ? b.w - 2 * pad : Math.min(b.w, 560);
-  const bx = full ? b.x + pad : b.x + (b.w - contentW) / 2;
-  const bw = contentW;
-  const cx = bx + bw / 2;
-  const headerH = full ? 58 : 0;
-  if (full) drawTopBar(f, bx, bw, t);
-
-  const avail = b.h - headerH;
-  const compact = b.w < 350 || avail < 600;
-  const veryTight = avail < 390;
-  const titleSize = compact ? 22 : 25;
-  const titleH = titleSize + 4;
-  const showAlbum = !veryTight;
-  const infoH = titleH + 5 + 19 + (showAlbum ? 4 + 15 : 0);
-  const infoGap = veryTight ? 8 : compact ? 14 : 20;
-  const g2 = veryTight ? 8 : compact ? 14 : 20;
-  const g3 = veryTight ? 8 : compact ? 12 : 18;
-  const g4 = veryTight ? 8 : compact ? 12 : 18;
-  const playD = veryTight ? 54 : compact ? 58 : 66;
-  const sideD = veryTight ? 40 : compact ? 44 : 46;
-  const ctrlH = playD;
-  const fixed = infoGap + infoH + g2 + PROG_H + g3 + ctrlH + g4 + SEC_H;
-  const vTop = full ? (compact ? 8 : 16) : 12;
-  const vBottom = full ? (compact ? 8 : 16) : 12;
-  const coverS = Math.max(
-    48,
-    Math.min(Math.min(bw, 360), avail - fixed - vTop - vBottom),
-  );
-  const total = coverS + fixed;
-  const extra = avail - total - vTop - vBottom;
-  const overflow = extra < -0.5;
-  const baseTop = b.y + headerH + (overflow ? 4 : vTop + extra * 0.4);
-
-  const body = (startY: number) => {
-    drawCoverHero(
-      f,
-      t,
-      cx - coverS / 2,
-      startY - (overflow ? 0 : compact ? 4 : 7),
-      coverS,
-      Math.round(clamp(coverS * 0.065, 16, 28)),
-      playToggle,
-    );
-    let y = startY + coverS + infoGap;
-    f.text(
-      t.name || unknownSong(),
-      cx,
-      y + titleH / 2,
-      titleSize,
-      C.ink,
-      700,
-      bw,
-      'center',
-    );
-    y += titleH + 5;
-    f.text(
-      t.artist || unknownArtist(),
-      cx,
-      y + 9.5,
-      14,
-      C.muted,
-      500,
-      bw,
-      'center',
-    );
-    y += 19;
-    if (showAlbum) {
-      y += 4;
-      f.text(infoMeta(t), cx, y + 7.5, 12, C.faint, 400, bw, 'center');
-      y += 15;
-    }
-    y += g2;
-    y += drawProgress(f, bx, y, bw, t);
-    y += g3;
-    drawTransport(f, {
-      cy: y + ctrlH / 2,
-      playCx: cx,
-      playD,
-      sideD,
-      gapT: compact ? 8 : 12,
-      compact,
-      modeX: bx,
-      modeW: compact ? 58 : 68,
-      modeH: compact ? 30 : 32,
-      queueCx: bx + bw - sideD / 2,
-      queueD: sideD,
-    });
-    y += ctrlH + g4;
-    drawSecondary(f, bx, y, bw, compact, t);
-  };
-
-  if (!overflow) body(baseTop);
-  else {
-    f.scroll(
-      'np:scroll',
-      { x: b.x, y: b.y + headerH, w: b.w, h: avail },
-      total + 12,
-      (sTop) => body(sTop + 6),
-    );
-  }
-}
-
-function drawLandscape(f: Frame, b: Box, t: Track, full: boolean) {
-  const pad = 16;
-  const headerH = full ? 44 : 0;
-  const bx = full ? b.x + pad : b.x;
-  const bw = full ? b.w - 2 * pad : b.w;
-  let topY = b.y;
-  if (full) {
-    const cy = b.y + 22;
-    const hover = f.hit(bx, b.y + 2, 40, 40, goBack);
-    if (hover) f.rect(bx, b.y + 2, 40, 40, 20, C.soft);
-    f.icon(ICON.back, bx + 20, cy, 21, C.ink);
-    f.text(
-      tr('正在播放', 'Now Playing', '再生中'),
-      bx + 46,
-      cy,
-      15,
-      C.ink,
-      700,
-      bw - 120,
-    );
-    f.text(
-      t._bind?.list?.name ? playlistMeta(t._bind.list.name) : singlePlayLabel(),
-      bx + bw,
-      cy,
-      11,
-      C.muted,
-      400,
-      130,
-      'right',
-    );
-    topY += headerH;
-  }
-  const bodyH = b.h - headerH;
-  const gap = 18;
-  const coverS = Math.max(72, Math.min(bodyH - 14, bw * 0.36, 240));
-  const coverX = bx;
-  const coverY = topY + (bodyH - coverS) / 2;
-  drawCoverHero(
-    f,
-    t,
-    coverX,
-    coverY,
-    coverS,
-    Math.round(clamp(coverS * 0.065, 14, 22)),
-    playToggle,
-  );
-
-  const lx = coverX + coverS + gap;
-  const lw = bx + bw - lx;
-  const compact = bw < 620 || bodyH < 280;
-  const titleSize = lw < 340 ? 20 : 23;
-  const titleH = titleSize + 4;
-  const showAlbum = bodyH > 235 && !!t.album;
-  const infoH = titleH + 4 + 18 + (showAlbum ? 3 + 15 : 0);
-  const g1 = compact ? 8 : 12;
-  const g2 = compact ? 8 : 12;
-  const g3 = compact ? 8 : 12;
-  const playD = clamp(bodyH * 0.2, 44, 56);
-  const sideD = compact ? 40 : 42;
-  const ctrlH = playD;
-  const fixed = infoH + g1 + PROG_H + g2 + ctrlH + g3 + SEC_H;
-  let y = topY + Math.max(4, (bodyH - fixed) * 0.5);
-  if (y + fixed > topY + bodyH) y = Math.max(topY, topY + bodyH - fixed);
-
-  f.text(
-    t.name || unknownSong(),
-    lx,
-    y + titleH / 2,
-    titleSize,
-    C.ink,
-    700,
-    lw,
-  );
-  y += titleH + 4;
-  f.text(t.artist || unknownArtist(), lx, y + 9, 13, C.muted, 500, lw);
-  y += 18;
-  if (showAlbum) {
-    y += 3;
-    f.text(infoMeta(t), lx, y + 7.5, 11, C.faint, 400, lw);
-    y += 15;
-  }
-  y += g1;
-  y += drawProgress(f, lx, y, lw, t);
-  y += g2;
-  const modeW = compact ? 58 : 68;
-  const base = modeW + sideD + playD + sideD + sideD;
-  const gapCtrl = clamp((lw - base) / 4, 6, 16);
-  const rowPlayCx = lx + modeW + gapCtrl + sideD + gapCtrl + playD / 2;
-  const queueCx = rowPlayCx + playD / 2 + gapCtrl + sideD + gapCtrl + sideD / 2;
-  drawTransport(f, {
-    cy: y + ctrlH / 2,
-    playCx: rowPlayCx,
-    playD,
-    sideD,
-    gapT: gapCtrl,
-    compact,
-    modeX: lx,
-    modeW,
-    modeH: compact ? 28 : 30,
-    queueCx,
-    queueD: sideD,
-  });
-  y += ctrlH + g3;
-  drawSecondary(f, lx, y, Math.min(lw, 420), true, t);
-}
-
-export const nowplaying: Page = (f, b) => {
-  const t = player.track;
-  const full = isFull(f, b) || (f.mobile && b.w > f.w - 20 && b.h > f.h - 100);
-  if (!t) {
-    if (user.restoringQueue) {
-      if (full) drawTopBar(f, 16, b.w - 32, null);
-      f.text(
-        restoringLabel(),
-        b.x + b.w / 2,
-        b.y + b.h / 2,
-        15,
-        C.muted,
-        500,
-        b.w,
-        'center',
-      );
-      return;
-    }
-    drawEmpty(f, b, full);
-    return;
-  }
-  const wide = !full && b.w >= 690 && b.h >= 600;
-  const landscape = !wide && b.w >= 500 && b.h < 600 && b.w > b.h * 1.35;
-  if (wide) drawWide(f, b, t);
-  else if (landscape) drawLandscape(f, b, t, full);
-  else drawSingle(f, b, t, full);
-  if (t.type === 'video') ensureVideoLoop();
-};
-
 function queueSubtitle(q: QueueModel): string {
   if (!q.list && user.restoringQueue) return restoringLabel();
   const t = player.track;
@@ -1571,7 +1235,13 @@ function queueSubtitle(q: QueueModel): string {
   return text;
 }
 
-function drawEmptyQueue(f: Frame, x: number, y: number, w: number, h: number) {
+function drawEmptyQueue(
+  f: Frame,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
   const cx = x + w / 2;
   const tile = Math.max(56, Math.min(96, Math.min(w * 0.28, h * 0.22)));
   const blockH = tile + 118;
@@ -1761,21 +1431,15 @@ export const queue: Page = (f, b) => {
   f.text(t.name || unknownSong(), tx, mid - 10, 15, C.ink, 700, maxText);
   f.text(t.artist || unknownArtist(), tx, mid + 10, 12, C.muted, 400, maxText);
 
-  const rawD = player.duration || 0;
-  const dur = isFinite(rawD) && rawD > 0 ? rawD : 0;
-  if (dur > 0) {
-    const time = clamp(player.currentTime || 0, 0, dur);
-    const barW = qw - 28;
-    f.rect(qx + 14, sy + stripH - 5, barW, 2, 1, 'rgba(232,230,223,0.95)');
-    f.rect(
-      qx + 14,
-      sy + stripH - 5,
-      Math.max(2, barW * (time / dur)),
-      2,
-      1,
-      C.accent,
-    );
-  }
+  f.control(
+    QueueProgress,
+    'queue:progress',
+    qx + 14,
+    sy + stripH - 5,
+    qw - 28,
+    2,
+    { trackId: t.id },
+  );
 
   const playing = player.isPlaying;
   playHalo(f, playCx, mid, playD / 2);
@@ -1975,34 +1639,6 @@ export const queue: Page = (f, b) => {
   );
 };
 
-let videoRaf = 0;
-let videoFrameTime = 0;
-function videoActive() {
-  return (
-    user.state === 'logged' &&
-    path()[0] === 'nowplaying' &&
-    !!player.track &&
-    player.track.type === 'video' &&
-    player.isPlaying
-  );
-}
-function videoStep(time: number) {
-  if (!videoActive()) {
-    videoRaf = 0;
-    return;
-  }
-  videoRaf = requestAnimationFrame(videoStep);
-  if (time - videoFrameTime >= 33) {
-    videoFrameTime = time;
-    refresh();
-  }
-}
-function ensureVideoLoop() {
-  if (videoRaf || !videoActive()) return;
-  videoFrameTime = performance.now();
-  videoRaf = requestAnimationFrame(videoStep);
-}
-
 let started = false;
 let queueFocus = true;
 let lastQueueFocusKey = '';
@@ -2022,13 +1658,7 @@ export function setup() {
     resetRhythm();
     refresh();
   });
-  player.onStateChanged.add(refresh);
-  player.onProgressChanged.add(refresh);
-  player.onVolumeChanged.add(refresh);
-  player.onSeeked.add(() => {
-    resetRhythm();
-    refresh();
-  });
+  player.onSeeked.add(resetRhythm);
   player.onLoopModeChanged.add(() => {
     refresh();
   });

@@ -1,3 +1,4 @@
+import { Element } from "motmot/core";
 import { api } from "../API/Api";
 import { user } from "../API/User";
 import { ui } from "../Infra/UI";
@@ -11,20 +12,22 @@ import {
   Box,
   Frame,
   Page,
-  mount,
+  attachInput,
+  setRoot,
+  imageRevision,
+  currentToast,
+  clickToast,
   refresh,
   reducedMotion,
   nav,
   notify,
-  clock,
   path,
   toggle,
   act,
   installToastBridge,
-  scrollTo,
   image,
 } from "./Frame";
-import { library, openList, playlist, rows } from "./Library";
+import { library, openList, playlist } from "./Library";
 import { regions } from "./Inspector";
 import {
   settings as accountSettings,
@@ -32,9 +35,9 @@ import {
   prepareLoginSettings,
   drawLoginSettings,
 } from "./Account";
-import { tr } from "./Locale";
+import { tr, lang } from "./Locale";
 import { search, history, setup as setupFind } from "./Find";
-import { nowplaying, queue, setup as setupPlaying } from "./Playing";
+import { queue, setup as setupPlaying } from "./Playing";
 import { lyrics, editlyrics, setup as setupWords } from "./Words";
 import {
   uploads,
@@ -45,53 +48,38 @@ import {
 } from "./Community";
 import { devices, setup as setupDevices } from "./Devices";
 import { manage, details, setup as setupManage } from "./Manage";
-import { setupTrackActions, drawTrackMenu } from "./TrackActions";
 import {
-  coverMotion,
-  meter,
-  playHalo,
-  reflection,
-  playGlyph,
-} from "./MusicMotion";
+  setupTrackActions,
+  drawTrackMenu,
+  trackMenuOpen,
+  trackMenuSignature,
+  setTrackMenuRepaint,
+} from "./TrackActions";
+import { coverMotion } from "./MusicMotion";
 import { motion } from "./Motion";
 import { Carousel } from "./Carousel";
 import { rhythmEnabled } from "../Player/Rhythm";
-import { trackProgress } from "./TrackProgress";
+import { stage } from "./Stage";
+import {
+  Module,
+  placeChild,
+  cleanupChildren,
+  type ModuleProps,
+} from "./Components";
+import {
+  Sidebar,
+  MobileNav,
+  BarContainer,
+  sidebarProps,
+  mobileNavProps,
+  labels,
+  logo,
+  ICONS as icons,
+} from "./Shell";
+import { NowPlayingPage } from "./NowPlaying";
+import { mountOverlay } from "./MotionOverlay";
+import { Flow } from "./Flow";
 
-const icons = {
-  home: "M4 4V20M9 4V20M14 5L20 20",
-  search: "M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10M15 15L21 21",
-  history: "M3 11A9 9 0 1 1 5 18M3 5V11H9M12 7V12L16 14",
-  uploads: "M5 16V20H19V16M12 16V3M6 9L12 3L18 9",
-  devices: "M12 16H3V4H21V8M5 20H11M15 10H21V21H15Z",
-  discussion: "M3 4H21V17H10L5 21V17H3Z M8 9H16 M8 13H13",
-  settings:
-    "M5 21V18M5 14V3M12 21V11M12 7V3M19 21V16M19 12V3M2 16H8M9 9H15M16 14H22",
-  queue: "M3 5H21M3 11H14M3 17H11M16 13L22 17L16 21Z",
-  nowplaying:
-    "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9",
-  list: "M4 7H12M4 12H10M4 17H8M16 16V5L21 4M16 16A3 3 0 1 1 10 16A3 3 0 1 1 16 16",
-};
-function labels() {
-  return {
-    home: tr("音乐库", "Library", "ライブラリ"),
-    search: tr("搜索", "Search", "検索"),
-    history: tr("最近播放", "Recent", "最近再生"),
-    uploads: tr("我的上传", "Uploads", "アップロード"),
-    devices: tr("一起听", "Together", "一緒に聴く"),
-    discussion: tr("讨论", "Talk", "トーク"),
-    settings: tr("设置", "Settings", "設定"),
-    queue: tr("播放队列", "Queue", "再生キュー"),
-    nowplaying: tr("正在播放", "Now playing", "再生中"),
-    list: tr("歌单", "Playlist", "プレイリスト"),
-  };
-}
-type Icon = keyof typeof icons;
-function logo(f: Frame, x: number, y: number) {
-  f.rect(x, y, 36, 36, 12, C.accent);
-  meter(f, x + 18, y + 18, "logo");
-  f.text("MusicCloud", x + 47, y + 19, 20, C.ink, 700);
-}
 let username = "",
   password = "",
   register = false,
@@ -239,283 +227,6 @@ function login(f: Frame) {
       notify("");
     });
   loginSettingsPill(f);
-}
-function sidebarAvatar(f: Frame, x: number, y: number, size: number) {
-  regions?.add("Account avatar", x, y, size, size, true);
-  const c = f.ctx;
-  const cx = x + size / 2;
-  const cy = y + size / 2;
-  const url = user.info.avatar;
-  const img = url ? image(url) : null;
-  c.save();
-  c.beginPath();
-  c.arc(cx, cy, size / 2, 0, Math.PI * 2);
-  c.clip();
-  if (img) {
-    const n = Math.min(img.naturalWidth, img.naturalHeight);
-    c.drawImage(
-      img,
-      (img.naturalWidth - n) / 2,
-      (img.naturalHeight - n) / 2,
-      n,
-      n,
-      x,
-      y,
-      size,
-      size,
-    );
-  } else {
-    c.fillStyle = C.dark;
-    c.fillRect(x, y, size, size);
-    c.fillStyle = "white";
-    c.font = "600 15px Arial, sans-serif";
-    c.textAlign = "center";
-    c.textBaseline = "middle";
-    c.fillText(
-      (user.info.username || "?").slice(0, 1).toUpperCase(),
-      cx,
-      cy + 1,
-    );
-  }
-  c.restore();
-}
-function sidebar(f: Frame, w: number, h: number) {
-  regions?.add("Sidebar", 0, 0, w, h);
-  f.rect(0, 0, w, h, 0, C.soft + "77");
-  reflection(f, { x: 0, y: 0, w, h: 74 }, 0);
-  logo(f, 22, 24);
-  const links: Icon[] = [
-    "home",
-    "search",
-    "nowplaying",
-    "history",
-    "uploads",
-    "devices",
-    "discussion",
-  ];
-  const current = path()[0],
-    names = labels();
-  function item(
-    name: Icon,
-    label: string,
-    y: number,
-    active: boolean,
-    go: () => void,
-  ) {
-    regions?.add(`Navigation: ${name}`, 13, y, w - 26, 40, true);
-    const hover = f.hit(13, y, w - 26, 40, go),
-      color = active ? C.accent : C.ink;
-    if (!active && hover) f.rect(13, y, w - 26, 40, 10, "#00000008");
-    f.icon(icons[name], 35, y + 20, 19, color);
-    f.text(label, 57, y + 21, 14, color, active ? 700 : 400, w - 80);
-  }
-  const linksH = links.length * 43,
-    contentH = linksH + 57 + library.lists.length * 42;
-  f.scroll(
-    "sidebar",
-    { x: 0, y: 79, w, h: Math.max(1, h - 144) },
-    contentH,
-    (top, offset) => {
-      const selected =
-        current === "list"
-          ? library.lists.findIndex((l) => l.id === Number(path()[1]))
-          : links.indexOf(current as Icon);
-      if (selected >= 0) {
-        const target =
-          current === "list" ? linksH + 51 + selected * 42 : selected * 43;
-        const y = top + Math.round(motion.to("nav:sidebar", target));
-        f.rect(13, y, w - 26, 40, 10, "#fffaf5");
-        f.rect(13, y + 10, 3, 20, 2, C.accent);
-        reflection(f, { x: 13, y, w: w - 26, h: 40 }, 10);
-      }
-      links.forEach((n, i) =>
-        item(n, names[n], top + i * 43, n === current, () => nav(n)),
-      );
-      const y = top + linksH;
-      f.text(
-        tr("我的歌单", "Playlists", "マイプレイリスト"),
-        25,
-        y + 27,
-        12,
-        C.muted,
-        600,
-        w - 64,
-      );
-      f.icon("M5 12H19M12 5V19", w - 32, y + 27, 18);
-      regions?.add("Manage playlists", w - 54, y + 5, 44, 44, true);
-      f.hit(w - 54, y + 5, 44, 44, () => nav("manage"));
-      const first = Math.max(0, Math.floor((offset - linksH - 51) / 42));
-      const end = Math.min(
-        library.lists.length,
-        Math.ceil((offset + h - 144 - linksH - 51) / 42),
-      );
-      for (let i = first; i < end; i++) {
-        const l = library.lists[i];
-        item(
-          "list",
-          l.name,
-          y + 51 + i * 42,
-          current === "list" && Number(path()[1]) === l.id,
-          () => nav("list", l.id),
-        );
-      }
-    },
-  );
-  f.rect(16, h - 65, w - 32, 1, 0, C.line);
-  regions?.add("Account settings", 12, h - 61, w - 24, 57);
-  sidebarAvatar(f, 23, h - 48, 32);
-  f.text(user.info.username, 65, h - 31, 14, C.ink, 600, w - 115);
-  f.icon(icons.settings, w - 32, h - 32);
-  f.hit(12, h - 61, w - 24, 57, () => nav("settings"));
-}
-function mobileNav(f: Frame) {
-  const tabs: Icon[] = ["home", "search", "history", "devices", "settings"];
-  const names = labels(),
-    w = f.w / tabs.length,
-    y = f.h - 59;
-  const selected = tabs.indexOf(
-    (path()[0] === "list" ? "home" : path()[0]) as Icon,
-  );
-  if (selected >= 0) {
-    const cx = (motion.to("nav:mobile", selected) + 0.5) * w;
-    f.rect(cx - 23, y + 3, 46, 30, 15, "#fff6e6ad");
-    f.rect(cx - 10, y + 1, 20, 3, 2, C.accent);
-  }
-  tabs.forEach((n, i) => {
-    const color =
-      path()[0] === n || (n === "home" && path()[0] === "list")
-        ? C.accent
-        : C.muted;
-    f.icon(icons[n], w * (i + 0.5), y + 18, 20, color);
-    f.text(names[n], w * (i + 0.5), y + 42, 11, color, 500, w - 2, "center");
-    regions?.add(`Tab: ${n}`, w * i, y, w, 59);
-    f.hit(w * i, y, w, 59, () => nav(n));
-  });
-}
-function bar(f: Frame, y: number) {
-  const { w, mobile } = f,
-    t = player.track,
-    cy = y + (mobile ? 39 : 32),
-    center = mobile ? w - 81 : w / 2;
-  f.rect(0, y, w, mobile ? 77 : 94, 0, C.paper + "80");
-  f.rect(0, y, w, 1, 0, C.line);
-  reflection(f, { x: 0, y, w, h: mobile ? 77 : 94 }, 0);
-  const artX = mobile ? 14 : 24,
-    artY = y + (mobile ? 14 : 18),
-    artSize = mobile ? 48 : 56;
-  const tx = mobile ? 73 : 93,
-    max = mobile ? Math.max(40, w - 229) : w * 0.28 - 96;
-  regions?.add("Player bar: track", 0, y, tx + max, mobile ? 66 : 88);
-  if (
-    !t ||
-    !coverMotion(
-      f,
-      `song:${t.id}`,
-      t,
-      artX,
-      artY,
-      artSize,
-      10,
-      1 - f.rowStrength,
-    )
-  )
-    f.cover(t, artX, artY, artSize, 10);
-  f.text(
-    t?.name || tr("选择一首歌", "Choose a song", "曲を選択"),
-    tx,
-    cy + (mobile ? -9 : 4),
-    15,
-    C.ink,
-    700,
-    max,
-  );
-  f.text(
-    t?.artist || "MusicCloud",
-    tx,
-    cy + (mobile ? 11 : 26),
-    12,
-    C.muted,
-    400,
-    max,
-  );
-  f.hit(0, y, tx + max, mobile ? 66 : 88, () => nav("nowplaying"));
-  function control(x: number, d: string, cb: () => unknown) {
-    f.icon(d, x, cy, f.pressed(x, cy, 20) ? 18 : 21, C.ink, true);
-    regions?.add(
-      x < center ? "Previous track" : "Next track",
-      x - 20,
-      cy - 20,
-      40,
-      40,
-    );
-    f.hit(x - 20, cy - 20, 40, 40, cb);
-  }
-  const jump = mobile ? 43 : 60;
-  if (!mobile)
-    control(center - jump, "M4 4H7V20H4Z M20 4L8 12L20 20Z", () =>
-      player.prev(),
-    );
-  else
-    control(center + jump, "M17 4H20V20H17Z M4 4L16 12L4 20Z", () =>
-      player.next(),
-    );
-  if (t) playHalo(f, center, cy);
-  const r = f.pressed(center, cy, 21) ? 18 : 20;
-  f.rect(center - r, cy - r, 2 * r, 2 * r, r, C.dark);
-  playGlyph(f, center, cy, r, player.isPlaying, "bar");
-  regions?.add("Player bar: play/pause", center - 21, cy - 21, 42, 42);
-  f.hit(center - 21, cy - 21, 42, 42, () =>
-    !t && library.current?.tracks.length
-      ? player.playTrack(library.current.tracks[0])
-      : toggle(),
-  );
-  if (!mobile)
-    control(center + jump, "M17 4H20V20H17Z M4 4L16 12L4 20Z", () =>
-      player.next(),
-    );
-  const d = player.duration || 0,
-    time = player.currentTime || 0;
-  if (mobile) {
-    regions?.add("Player bar: progress", 0, y + 73, w, 3);
-    f.rect(0, y + 73, w, 3, 0, C.soft);
-    if (d) f.rect(0, y + 73, (w * time) / d, 3, 0, C.accent);
-  } else {
-    const span = Math.min(w * 0.33, 454);
-    f.text(
-      clock(time),
-      center - span / 2 - 5,
-      y + 70,
-      11,
-      C.muted,
-      400,
-      48,
-      "right",
-    );
-    f.text(clock(d), center + span / 2 + 5, y + 70, 11, C.muted);
-    trackProgress(f, "seek", center - span / 2, y + 55, span, time, d);
-    if (w > 900) {
-      f.icon(
-        "M3 9H7L12 5V19L7 15H3ZM16 8Q20 12 16 16M19 5Q26 12 19 19",
-        w - 206,
-        y + 47,
-      );
-      f.slider(
-        "volume",
-        w - 191,
-        y + 32,
-        98,
-        player.volume,
-        1,
-        (v) => (player.volume = v),
-        0.01,
-      );
-    }
-  }
-  const qx = mobile ? center - 45 : w - 48,
-    qy = mobile ? cy : y + 47;
-  f.icon(icons.queue, qx, qy, 22);
-  regions?.add("Player bar: queue", qx - 20, qy - 20, 40, 40);
-  f.hit(qx - 20, qy - 20, 40, 40, () => nav("queue"));
 }
 function listArt(l: (typeof library.lists)[number]) {
   return (
@@ -683,7 +394,6 @@ const pages: Record<string, Page> = {
   settings: accountSettings,
   search,
   history,
-  nowplaying,
   queue,
   lyrics,
   editlyrics,
@@ -696,35 +406,14 @@ const pages: Record<string, Page> = {
   manage,
   details,
 };
-let lastRoute: string | undefined,
-  enterUntil = 0;
-function paintContent(
-  f: Frame,
-  page: Page,
-  b: Box,
-  side: number,
-  bottom: number,
-) {
-  const now = performance.now();
-  if (router.currentStr !== lastRoute) {
-    if (lastRoute !== undefined && !reducedMotion.matches && rhythmEnabled())
-      enterUntil = now + 160;
-    lastRoute = router.currentStr;
-  }
-  page(f, b);
-  if (now < enterUntil && !reducedMotion.matches) {
-    // Fade only the incoming page. The navigation, controls and hit map keep
-    // their final positions throughout, including on DPR and viewport changes.
-    f.ctx.save();
-    f.ctx.globalAlpha = 0.65 * ((enterUntil - now) / 160) ** 2;
-    f.rect(side, 0, f.w - side, bottom, 0, C.bg);
-    f.ctx.restore();
-    refresh();
-  }
-}
-function paint(f: Frame) {
-  if (user.state !== "logged") {
-    if (prefsOpen) {
+class LoginScreen extends Module<
+  ModuleProps & { rev: number; prefsOpen: boolean }
+> {
+  protected paint(
+    f: Frame,
+    p: ModuleProps & { rev: number; prefsOpen: boolean },
+  ) {
+    if (p.prefsOpen) {
       loginGradient(f);
       drawLoginSettings(f, () => {
         prefsOpen = false;
@@ -732,26 +421,217 @@ function paint(f: Frame) {
       });
       return;
     }
-    return login(f);
+    login(f);
   }
-  const m = f.mobile,
-    route = path()[0];
-  if (m && route === "nowplaying" && pages[route]) {
-    paintContent(f, pages[route], { x: 0, y: 0, w: f.w, h: f.h }, 0, f.h);
-    return;
-  }
-  const hideBar = !m && route === "nowplaying" && !!pages[route];
-  const side = m ? 0 : Math.min(240, Math.floor(f.w * 0.23)),
-    bottom = f.h - (m ? 136 : hideBar ? 0 : 94),
-    pad = m ? 17 : Math.min(44, f.w * 0.034),
-    y = m ? 21 : 34;
-  const b = { x: side + pad, y, w: f.w - side - 2 * pad, h: bottom - y };
-  const page = pages[route] || home;
-  if (bottom > y + 60) paintContent(f, page, b, side, bottom);
-  if (m) mobileNav(f);
-  else sidebar(f, side, bottom);
-  if (!hideBar) bar(f, bottom);
 }
+
+type ClassicProps = ModuleProps & {
+  rev: number;
+  pageName: string;
+  bx: number;
+  by: number;
+  bw: number;
+  bh: number;
+};
+class ClassicPage extends Module<ClassicProps> {
+  private second = -1;
+  private updateTime = () => {
+    if (
+      !document.hidden &&
+      player.track?.id === Number(path()[1]) &&
+      Math.floor(player.currentTime || 0) !== this.second
+    )
+      this.repaint();
+  };
+  protected onCreate() {
+    if (this.props.pageName === "details")
+      player.onProgressChanged.add(this.updateTime);
+    if (this.props.pageName === "settings")
+      player.onVolumeChanged.add(this.repaint);
+  }
+  protected onDestroy() {
+    player.onProgressChanged.remove(this.updateTime);
+    player.onVolumeChanged.remove(this.repaint);
+  }
+  protected paint(f: Frame, p: ClassicProps) {
+    this.second = Math.floor(player.currentTime || 0);
+    (pages[p.pageName] || home)(f, { x: p.bx, y: p.by, w: p.bw, h: p.bh });
+  }
+}
+type ToastProps = ModuleProps & {
+  serial: number;
+  message: string;
+  hasAction: boolean;
+};
+class ToastLeaf extends Module<ToastProps> {
+  protected paint(f: Frame, p: ToastProps) {
+    f.suspendMotion();
+    regions?.add("Notification", p.x, p.y, p.w, p.h);
+    const hover = p.hasAction && f.hit(p.x, p.y, p.w, p.h, clickToast);
+    const open = motion.opening("toast", f.box);
+    const c = f.ctx;
+    c.save();
+    c.globalAlpha = open;
+    c.translate(
+      (motion.trigger.x - f.w / 2) * (1 - open) * 0.12,
+      (motion.trigger.y - 35) * (1 - open) * 0.09,
+    );
+    f.rect(p.x, p.y, p.w, 42, 12, hover ? C.accent : C.dark);
+    f.text(p.message, f.w / 2, p.y + 21, 14, "white", 500, p.w - 24, "center");
+    c.restore();
+  }
+}
+class MenuLeaf extends Module<ModuleProps & { signature: string }> {
+  protected paint(f: Frame) {
+    drawTrackMenu(f);
+  }
+  protected onCreate() {
+    setTrackMenuRepaint(this.repaint);
+  }
+  protected onDestroy() {
+    setTrackMenuRepaint(undefined);
+  }
+}
+class ShellRoot extends Element {
+  state = { frame: 0 };
+  boxData = { x: 0, y: 0, w: 1, h: 1 };
+  onFirstPaint?: () => void;
+  private first = true;
+  private pageRoute?: string;
+  render() {
+    return () => {
+      const { width: w, height: h } = this.config;
+      if (!w || !h) return;
+      this.boxData = { x: 0, y: 0, w, h };
+      const frame = this.state.frame;
+      const routeStr = router.currentStr || "";
+      const route = path()[0];
+      const mobile = w < 760;
+      const reduced = reducedMotion.matches;
+      const logged = user.state === "logged";
+      const track = logged ? player.track : null;
+      const animate = logged && rhythmEnabled() && !reduced && !document.hidden;
+      motion.begin(routeStr, animate, reduced);
+      stage.flow?.layout(
+        this.boxData,
+        logged ? routeStr : "",
+        track,
+        track?.picurl ? image(track.picurl) : null,
+        animate,
+      );
+      if (user.state === "logging" && this.first) return;
+      if (!logged) {
+        placeChild(this, LoginScreen, "login", this.boxData, {
+          rev: frame,
+          prefsOpen,
+        });
+      } else {
+        const playing = route === "nowplaying",
+          full = mobile && playing;
+        const side = mobile ? 0 : Math.min(240, Math.floor(w * 0.23));
+        const bottom = h - (playing ? 0 : mobile ? 136 : 94);
+        const pad = full ? 0 : mobile ? 17 : Math.min(44, w * 0.034);
+        const y = full ? 0 : mobile ? 21 : 34;
+        const b = { x: side + pad, y, w: w - side - 2 * pad, h: bottom - y };
+        const pageBox = { x: side, y: 0, w: w - side, h: bottom };
+        if (bottom > y + 60) {
+          if (playing) {
+            const wide = !full && b.w >= 690 && b.h >= 600;
+            const landscape = b.w >= 500 && b.h < 600 && b.w > b.h * 1.35;
+            const mode = wide ? "wide" : landscape ? "landscape" : "single";
+            placeChild(this, NowPlayingPage, `nowplaying-${mode}`, pageBox, {
+              rev: frame,
+              lang: lang(),
+              imageRev: imageRevision,
+              mode,
+              full,
+              lx: b.x,
+              ly: b.y,
+              lw: b.w,
+              lh: b.h,
+              trackId: track?.id ?? 0,
+              hasTrack: !!track,
+              restoring: !!user.restoringQueue,
+            });
+          } else {
+            const pageName = route && pages[route] ? route : "home";
+            placeChild(this, ClassicPage, `classic-${pageName}`, pageBox, {
+              rev: frame,
+              pageName,
+              bx: b.x,
+              by: b.y,
+              bw: b.w,
+              bh: b.h,
+            });
+          }
+        }
+        if (
+          this.pageRoute !== undefined &&
+          this.pageRoute !== routeStr &&
+          animate
+        )
+          stage.fade = { box: pageBox, start: performance.now() };
+        this.pageRoute = routeStr;
+        if (!mobile)
+          placeChild(
+            this,
+            Sidebar,
+            "sidebar",
+            { x: 0, y: 0, w: side, h: bottom },
+            sidebarProps(),
+          );
+        else if (!full)
+          placeChild(
+            this,
+            MobileNav,
+            "mobile-nav",
+            { x: 0, y: h - 59, w, h: 59 },
+            mobileNavProps(),
+          );
+        if (!playing)
+          placeChild(
+            this,
+            BarContainer,
+            "bar",
+            { x: 0, y: bottom, w, h: mobile ? 77 : 94 },
+            {
+              rev: frame,
+              imageRev: imageRevision,
+              mobile,
+              lang: lang(),
+              route: routeStr,
+            },
+          );
+      }
+      const toast = currentToast();
+      if (toast) {
+        const tw = Math.min(460, w - 24),
+          tx = Math.round(((w - tw) * this.PR) / 2) / this.PR;
+        placeChild(
+          this,
+          ToastLeaf,
+          "toast",
+          { x: tx, y: 14, w: tw, h: 42 },
+          {
+            serial: toast.serial,
+            message: toast.message,
+            hasAction: !!toast.action,
+          },
+        );
+      }
+      if (logged && trackMenuOpen())
+        placeChild(this, MenuLeaf, "menu", this.boxData, {
+          signature: trackMenuSignature(),
+        });
+      cleanupChildren(this);
+      if (this.first) {
+        this.first = false;
+        this.onFirstPaint?.();
+      }
+    };
+  }
+}
+
 function navigate() {
   if (user.state !== "logged") return;
   const [name, id, time] = path();
@@ -811,25 +691,38 @@ function mountApp() {
   let starting = true;
   const canvas = document.querySelector<HTMLCanvasElement>("#music")!;
   setupTrackActions(canvas);
-  mount(canvas, (f) => {
+  const flow = new Flow(canvas);
+  stage.flow = flow;
+  const root = new ShellRoot({
+    canvas,
+    autoResize: true,
+    direct: true,
+    alpha: true,
+  });
+  setRoot(root);
+  stage.refreshHook = () => {
+    if (!root.disposed) root.setState({ frame: root.state.frame + 1 });
+  };
+  root.onFirstPaint = () => {
+    if (!starting) return;
     // Keep the original HTML splash in front of the canvas until the first
     // usable scene is painted. Never mount a login input during restoration.
-    if (starting && user.state === "logging") return;
-    paint(f);
-    if (user.state === "logged") drawTrackMenu(f);
-    else f.effects.length = 0;
-    if (starting) {
-      starting = false;
-      ui.preload.progress(1);
-      window["preload"]?.end();
-      overlay.inert = true;
-      requestAnimationFrame(() => {
-        overlay.classList.add("ready");
-        if (reducedMotion.matches) overlay.remove();
-        else window.setTimeout(() => overlay.remove(), 180);
-      });
-    }
-  });
+    if (user.state === "logging") return;
+    starting = false;
+    ui.preload.progress(1);
+    window["preload"]?.end();
+    overlay.inert = true;
+    requestAnimationFrame(() => {
+      overlay.classList.add("ready");
+      if (reducedMotion.matches) overlay.remove();
+      else window.setTimeout(() => overlay.remove(), 180);
+    });
+  };
+  const overlayRoot = mountOverlay(canvas);
+  stage.overlay = overlayRoot;
+  root.init({});
+  overlayRoot.init({});
+  attachInput(canvas, [root, overlayRoot]);
 }
 export function start() {
   installToastBridge();
@@ -893,9 +786,6 @@ export function start() {
     refresh();
   });
   player.onStateChanged.add(refresh);
-  player.onTrackChanged.add(refresh);
-  player.onVolumeChanged.add(refresh);
-  player.onProgressChanged.add(refresh);
   window.addEventListener("keydown", (e) => {
     if (
       e.defaultPrevented ||
