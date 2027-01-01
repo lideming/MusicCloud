@@ -11,7 +11,7 @@ const packages = [
   [
     "lideming/motmot",
     "ece3dd25603f22913f164b80d10ccd2056843984",
-    "619ea8f027dc5316ec30f4e3a8fca3ee7cf11d55",
+    "b4aa0f3edebb8d4e44e77f3f84677ef9d2ce78ee",
   ],
   ["yamiyang/motmot-layout", "3bafce997b2bcd4427f90f4ec5d41b54e85514d8"],
   ["yamiyang/motmot-text", "14de0bc57da471bcc40c272d0f9a2d32a0c435cf"],
